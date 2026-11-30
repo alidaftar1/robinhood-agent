@@ -99,6 +99,11 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVAL_LLM: "1"
           EVAL_LLM_MAX_CALLS: ${{ github.event.inputs.max_calls || '120' }}
+          # Reviewer-recall repeats (owner decision 2026-11-29). Measured 2026-11-27: at 5 repeats the
+          # reviewer check was $3.61 of a $4.64 run. A push/PR run is a quick check: 1 repeat
+          # (~$0.70; a pass is one draw, not pass^5). The Monday backstop and manual runs keep 5,
+          # the consistency measurement.
+          REVIEWER_RECALL_K: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && '1' || '5' }}
         run: |
           set -o pipefail
           bun test --preload ./evals/usage-report.preload.ts evals/eval.test.ts evals/reviewer-recall.test.ts evals/news-reader.test.ts --timeout 180000 2>&1 | tee /tmp/llm-evals.log
