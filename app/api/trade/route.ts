@@ -32,7 +32,7 @@ import { shortlistAroundEarnings, emptyEarningsLookup, mergeEarningsLookups, rec
 import { IMMINENT_EARNINGS_DAYS, fetchEarningsForSymbols, fetchEarningsBeatHistory, hasPrintedBySession, normalizeReportDate, screenImminentEarningsBuys, type EarningsBeatRecord, type RecentEarnings } from "@/lib/earnings";
 import { logTradeRun } from "@/lib/braintrust-trace";
 import { inferSellStrategy } from "@/lib/run-store";
-import { fetchAgenticBalance, fetchAgenticPositions, fetchOwnerBuyEvidence } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, fetchAgenticPositions, fetchOwnerBuyEvidence, rhReadServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 // The analysis writes its reasoning BEFORE the TRADE_DECISION line, so hitting the cap always cuts the
@@ -1832,7 +1832,7 @@ VERIFIED_SELLS:[{"symbol":<TICKER>,"quantity":<QTY>,"avgPrice":<PRICE>,"state":<
 Every value must be a quoted JSON string — the <...> above are placeholders, not literals.
 Include only SELL orders placed today that are filled or pending (not cancelled/rejected). If none, output VERIFIED_SELLS:[]. Output nothing else.`,
           messages: [{ role: "user", content: "Verify today's sell orders." }],
-          mcp_servers: [mcpServer],
+          mcp_servers: [rhReadServer(accessToken, ["get_equity_orders"])],
           betas: ["mcp-client-2025-04-04"],
         }, { signal: ctrl.signal });
         const txt = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
@@ -1991,7 +1991,7 @@ VERIFIED_BUYS:[{"symbol":<TICKER>,"quantity":<QTY>,"avgPrice":<PRICE>,"state":<S
 Every value must be a quoted JSON string — the <...> above are placeholders, not literals.
 Include only BUY orders placed today that are filled or pending (not cancelled/rejected). If none, output VERIFIED_BUYS:[]. Output nothing else.`,
           messages: [{ role: "user", content: "Verify today's buy orders." }],
-          mcp_servers: [mcpServer],
+          mcp_servers: [rhReadServer(accessToken, ["get_equity_orders"])],
           betas: ["mcp-client-2025-04-04"],
         }, { signal: ctrl.signal });
         const txt = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");

@@ -43,7 +43,7 @@ fetch_bulk_zip() {  # fetch_bulk_zip <table> <outzip>
   mv "$out.part" "$out"
 }
 
-echo "[1/5] S&P 500 membership history"
+echo "[1/6] S&P 500 membership history"
 if ! have sp500.csv; then
   fetch_bulk_zip sp500 sp500.csv.zip
   unzip -o -q sp500.csv.zip
@@ -51,19 +51,19 @@ if ! have sp500.csv; then
 fi
 echo "  sp500.csv: $(wc -l < sp500.csv) rows"
 
-echo "[2/5] Ticker universe (every name ever in the index, INCLUDING delisted)"
+echo "[2/6] Ticker universe (every name ever in the index, INCLUDING delisted)"
 # Delisted tickers carry a suffix (LEHMQ, WB1, SAF2). They must come from this table and never be
 # guessed from a modern symbol list, or the failed companies silently vanish from the backtest.
 awk -F, 'NR>1 && $3!="" {print $3}' sp500.csv | sort -u > sp500_tickers.txt
 echo "  tickers: $(wc -l < sp500_tickers.txt)"
 
-echo "[3/5] SPY benchmark"
+echo "[3/6] SPY benchmark"
 # SPY is an ETF, so it lives in `funds` (SFP), NOT `stocks` (SEP). Querying stocks returns an empty
 # body with a 200 — which reads exactly like "no data" rather than "wrong table".
 fetch_csv funds spy.csv "&ticker=SPY&from=1997-01-01"
 echo "  spy.csv: $(wc -l < spy.csv) rows"
 
-echo "[4/5] Daily prices, filtered to index members"
+echo "[4/6] Daily prices, filtered to index members"
 if ! have sp500_prices.csv; then
   fetch_bulk_zip stocks stocks.csv.zip
   unzip -p stocks.csv.zip | awk -F, '
@@ -76,7 +76,7 @@ if ! have sp500_prices.csv; then
 fi
 echo "  sp500_prices.csv: $(wc -l < sp500_prices.csv) rows"
 
-echo "[5/5] Fundamentals (as-reported annual AND trailing-twelve-months)"
+echo "[5/6] Fundamentals (as-reported annual AND trailing-twelve-months)"
 if ! have sp500_fund_all.csv; then
   fetch_bulk_zip fundamentals fundamentals.csv.zip
   # AR* = as reported. MR* (restated) is deliberately EXCLUDED: it embeds revisions made later, so a
@@ -91,6 +91,37 @@ if ! have sp500_fund_all.csv; then
   rm -f fundamentals.csv.zip
 fi
 echo "  sp500_fund_all.csv: $(wc -l < sp500_fund_all.csv) rows"
+
+echo "[6/6] Ticker metadata (historical SECTOR per ticker; the backtests' sector rules need it)"
+# Missing from this script until 2026-11-27, so the Mac migration silently lost it and every backtest
+# reading sp500_tickers_meta.csv failed. The tickers endpoint pages at 10,000 rows and rejects long
+# ticker lists (400 at 100), so it is fetched 20 index members at a time. One row per ticker: the
+# fundamentals row when there is one, else the first other row (it carries the same sector). Keeping
+# fundamentals rows ONLY dropped 34 tickers — second share classes (GOOG, FOX, NWS, UA, DISCK) and
+# some delisted names are filed under the prices table alone — and the backtests read them as sector
+# "?", outside every sector rule.
+if ! have sp500_tickers_meta.csv; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  split -l 20 sp500_tickers.txt "$tmp/b_"
+  first=1
+  for f in "$tmp"/b_*; do
+    curl -sS -f -L -H "x-api-key: ${SHARADAR_API_KEY}" \
+      "${API}/tickers?format=csv&ticker=$(paste -sd, "$f")" -o "$tmp/out.csv"
+    if [ $first = 1 ]; then head -1 "$tmp/out.csv" > "$tmp/header.csv"; first=0; fi
+    tail -n +2 "$tmp/out.csv" >> "$tmp/all.csv"
+  done
+  # table,permaticker,ticker,... — the three leading fields carry no commas, so $1/$3 are safe.
+  { cat "$tmp/header.csv"
+    awk -F, 'NR==FNR { if ($1=="fundamentals") F[$3]=1; next }
+             $1=="fundamentals" { print; next }
+             !($3 in F) && !($3 in S) { S[$3]=1; print }' "$tmp/all.csv" "$tmp/all.csv"
+  } > sp500_tickers_meta.csv.part
+  mv sp500_tickers_meta.csv.part sp500_tickers_meta.csv
+fi
+echo "  sp500_tickers_meta.csv: $(wc -l < sp500_tickers_meta.csv) rows"
+missing=$(comm -23 sp500_tickers.txt <(awk -F, 'NR>1 {print $3}' sp500_tickers_meta.csv | sort -u) | wc -l | tr -d ' ')
+echo "  index tickers with no metadata row: $missing"
 
 echo
 echo "extracts ready in $DIR"

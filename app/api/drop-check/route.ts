@@ -12,7 +12,7 @@ import { sendAlert } from "@/lib/alert";
 import { redisCommand } from "@/lib/run-store";
 import { recordExits, type ExitTrigger } from "@/lib/exit-ledger";
 import { isMarketHoliday } from "@/lib/holidays";
-import { fetchAgenticBalance, fetchRobinhoodPrevCloses, robinhoodPrevCloses } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, fetchRobinhoodPrevCloses, robinhoodPrevCloses, rhReadServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 
@@ -391,7 +391,7 @@ LIVE_POSITIONS:[{"symbol":"XX","quantity":"X.XX"}]
 PRIOR_SELLS:[{"id":"<order id>","symbol":"XX","quantity":"X.XX","avgPrice":"XX.XX","state":"XX"}]
 For positions use instrument_symbol and quantity. For PRIOR_SELLS include only SELL orders that are FILLED or PENDING (not cancelled or rejected), and copy each order id verbatim. If either is empty output []. Output nothing else.`,
           messages: [{ role: "user", content: "Report live positions and today's sell orders." }],
-          mcp_servers: [mcpServer],
+          mcp_servers: [rhReadServer(accessToken, ["get_equity_positions", "get_equity_orders"])],
           betas: ["mcp-client-2025-04-04"],
         }, { signal: ctrl.signal });
         const txt = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
@@ -441,7 +441,7 @@ For positions use instrument_symbol and quantity. For PRIOR_SELLS include only S
 VERIFIED_SELLS:[{"id":"<order id>","symbol":"XX","quantity":"X","avgPrice":"XX.XX","state":"XX"}]
 Include only SELL orders placed today that are filled or pending (not cancelled/rejected). Copy each order id verbatim. If none, output VERIFIED_SELLS:[]. Output nothing else.`,
           messages: [{ role: "user", content: "Verify today's sell orders." }],
-          mcp_servers: [mcpServer],
+          mcp_servers: [rhReadServer(accessToken, ["get_equity_orders"])],
           betas: ["mcp-client-2025-04-04"],
         }, { signal: ctrl.signal });
         const txt = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");

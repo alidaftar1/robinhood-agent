@@ -298,6 +298,11 @@ const RUNS: Run[] = [
   mkRun("sd10-rel10", null, 0, { sameDayStopKeep: (d, sym, r) => { const sr = sectorDayRet(d, sym); return sr != null && r - sr > -10; } }),
   mkRun("sd10-rel7", null, 0, { sameDayStopKeep: (d, sym, r) => { const sr = sectorDayRet(d, sym); return sr != null && r - sr > -7; } }),
   mkRun("sd10-symp5", null, 0, { sameDayStopKeep: (d, sym) => { const sr = sectorDayRet(d, sym); return sr != null && sr <= -5; } }),
+  // ADDED 2026-11-27 (owner: "backtest switching rebalances"): CADENCE alone, on today's live stop
+  // (same-day -10% held when within 10 points of the sector = sd10-rel10, deployed 2026-11-05).
+  // rel10-reb5 is today's live cadence; compare the others to it, not to "live" above.
+  ...[1, 5, 10, 20, 60].map(n => mkRun(`rel10-reb${n}`, null, 0, { rebalanceEveryDays: n,
+    sameDayStopKeep: (d, sym, r) => { const sr = sectorDayRet(d, sym); return sr != null && r - sr > -10; } })),
 ];
 
 // ── run ─────────────────────────────────────────────────────────────────────
@@ -340,11 +345,13 @@ for (const run of RUNS.filter(r => !only || only.includes(r.v.id))) {
 }
 console.log(spyLine);
 
-const ref = dailyOf.get("live");
+const REF = process.argv.includes("--ref") ? process.argv[process.argv.indexOf("--ref") + 1] : "live";
+const ref = dailyOf.get(REF);
+if (!ref) console.log(`\n⚠️ no paired table: --ref "${REF}" was not run (ran: ${[...dailyOf.keys()].join(", ")})`);
 if (ref) {
-  console.log(`\nPAIRED vs live — annualised mean daily return difference, t-stat`);
+  console.log(`\nPAIRED vs ${REF} — annualised mean daily return difference, t-stat`);
   for (const [id, m] of dailyOf) {
-    if (id === "live") continue;
+    if (id === REF) continue;
     const cells: string[] = [];
     for (const [from, to] of [["0000", "9999"], ["0000", "2012-12-31"], ["2013-01-01", "9999"]] as const) {
       const d: number[] = []; for (const [k, x] of m) { const b = ref.get(k); if (b != null && k >= from && k <= to) d.push(x - b); }

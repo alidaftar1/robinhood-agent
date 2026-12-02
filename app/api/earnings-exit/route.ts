@@ -7,7 +7,7 @@ import { saveRun, getLatestRun, recomputeDayReturn, type PositionSnapshot, type 
 import { sendAlert } from "@/lib/alert";
 import { recordExits } from "@/lib/exit-ledger";
 import { isMarketHoliday } from "@/lib/holidays";
-import { fetchAgenticBalance } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, rhReadServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 
@@ -135,7 +135,7 @@ export async function GET(request: Request) {
 VERIFIED_SELLS:[{"symbol":"XX","quantity":"X","avgPrice":"XX.XX","state":"XX"}]
 Include only SELL orders placed today that are filled or pending (not cancelled/rejected). If none, output VERIFIED_SELLS:[]. Output nothing else.`,
           messages: [{ role: "user", content: "Verify today's sell orders." }],
-          mcp_servers: [mcpServer],
+          mcp_servers: [rhReadServer(accessToken, ["get_equity_orders"])],
           betas: ["mcp-client-2025-04-04"],
         }, { signal: ctrl.signal });
         const txt = resp.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");

@@ -1,4 +1,5 @@
-import { spendableFromPortfolio } from "@/lib/robinhood-balance";
+import { spendableFromPortfolio, rhReadServer, type RH_READ_TOOLS } from "@/lib/robinhood-balance";
+import { verifyStatus } from "@/lib/verify-status";
 import { requireCronAuth } from "@/lib/auth";
 import { recordSell } from "@/lib/stopouts";
 import Anthropic from "@anthropic-ai/sdk";
@@ -9,7 +10,6 @@ import { captureSourceLabel, getRuns, mergeRunsByDate, planCapture, findUncaptur
 export const maxDuration = 90;
 
 const ACCOUNT = process.env.AGENTIC_ACCOUNT_ID ?? "";
-const MCP_URL = "https://agent.robinhood.com/mcp/trading";
 
 function todayPT(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date());
@@ -21,7 +21,8 @@ async function haiku(
   system: string,
   user: string,
   maxTokens: number,
-  timeoutMs: number
+  timeoutMs: number,
+  tools: ReadonlyArray<(typeof RH_READ_TOOLS)[number]>,
 ): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -32,7 +33,7 @@ async function haiku(
         max_tokens: maxTokens,
         system,
         messages: [{ role: "user", content: user }],
-        mcp_servers: [{ type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken }],
+        mcp_servers: [rhReadServer(accessToken, tools)],
         betas: ["mcp-client-2025-04-04"],
       },
       { signal: controller.signal }
@@ -69,7 +70,7 @@ export async function GET(request: Request) {
 LIVE_BALANCE:{"buyingPower":"XX.XX","totalValue":"XX.XX","cash":"XX.XX"}
 Use buying_power.buying_power for buyingPower, total_value for totalValue, and the top-level cash field for cash (total cash incl. unsettled). Output nothing else.`,
       `Fetch live balance for account ${ACCOUNT}.`,
-      256, 25_000
+      256, 25_000, ["get_portfolio"],
     ),
     haiku(
       anthropic, accessToken,
@@ -77,18 +78,22 @@ Use buying_power.buying_power for buyingPower, total_value for totalValue, and t
 LIVE_POSITIONS:[{"symbol":"XX","quantity":"X.XX","avgCost":"XX.XX"}]
 Use instrument_symbol, quantity, average_buy_price. If none, output LIVE_POSITIONS:[]. Output nothing else.`,
       `Fetch live positions for account ${ACCOUNT}.`,
-      1024, 30_000
+      1024, 30_000, ["get_equity_positions"],
     ),
     haiku(
       anthropic, accessToken,
-      `Call get_equity_orders for account ${ACCOUNT} to get the most recent orders. Output exactly one line:
+      // created_at_gte: unfiltered, the tool returns up to 500 orders (~67k input tokens, measured
+      // 2026-12-01) for a check that reads the 20 newest. 31 days covers the capture window (from the
+      // previous stored run) unless the agent was down for over a month — then capture cannot
+      // explain the gap and the day stays withheld, which is the safe side.
+      `Call get_equity_orders for account ${ACCOUNT} with created_at_gte=${new Date(Date.now() - 31 * 86_400_000).toISOString().slice(0, 10)} to get the most recent orders. Output exactly one line:
 LIVE_ORDERS:[{"symbol":"XX","side":"buy|sell","quantity":"X.XX","avgPrice":"XX.XX","state":"filled|cancelled|pending","createdAt":"YYYY-MM-DD","createdAtTs":"<created_at exactly as returned>","placedBy":"<placed_agent exactly as returned>"}]
 Include only the 20 most recent orders. Use instrument_symbol, side, quantity, average_price, state fields. For createdAt, use the date portion of created_at (first 10 chars). For createdAtTs, copy the full created_at value unchanged. For placedBy, copy placed_agent unchanged (empty string if absent). Output nothing else.`,
       `Fetch recent orders for account ${ACCOUNT}.`,
       // 2048, not 1024: with createdAtTs, 20 orders run ~1,100-1,300 tokens. A truncated line fails
       // JSON.parse → liveOrders null → NO uncaptured-order checks and NO capture, silently.
       // 3072 since placedBy (2026-11-17): ~10 more tokens per order on a line measured at ~1,100-1,300.
-      3072, 30_000
+      3072, 30_000, ["get_equity_orders"],
     ),
   ]);
 
@@ -363,9 +368,8 @@ Include only the 20 most recent orders. Use instrument_symbol, side, quantity, a
   const ownerTradeHints = likelyOwnerBuys(uncapturedOrders, tradeRun, today).map(({ order: o, at }) =>
     `${o.side} ${o.symbol} ×${o.quantity} @$${o.avgPrice} was placed at ${at} ET, after today's run could place orders — most likely your own trade, which is recorded on the next run (the cash and ${o.symbol} share differences above would then be that trade). If you did not trade, it is a capture gap.`);
 
-  const status = discrepancies.length === 0 ? "ok"
-    : (liveBalance === null || livePositions === null) ? "partial"
-    : "discrepancy";
+  const status = verifyStatus(discrepancies.length,
+    { balance: liveBalance !== null, positions: livePositions !== null, orders: liveOrders !== null });
 
   return Response.json({
     date: today,

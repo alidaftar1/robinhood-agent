@@ -105,7 +105,7 @@ describe("wiring: ORDER of operations between components", () => {
     const first = at(s, "let uncapturedOrders: LiveOrder[] = storedRun");
     const capture = at(s, "const plan = planCapture(");
     const reask = at(s, "const after = findUncapturedOrders(liveOrders, [...(storedRun.trades ?? []), ...plan.record], today)");
-    const status = at(s, 'const status = discrepancies.length === 0 ? "ok"');
+    const status = at(s, "const status = verifyStatus(discrepancies.length,");
     expect(first).toBeGreaterThan(-1);
     expect(reask).toBeGreaterThan(-1);
     expect(first).toBeLessThan(capture);

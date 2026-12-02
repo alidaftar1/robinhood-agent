@@ -450,6 +450,14 @@ export const KNOWN_ISSUES: KnownIssue[] = [
     check:
       "For each sell with reason firm-down (or a thesis citing a downgrade or price-target cut), does the thesis name a MATERIAL company development behind the analyst's action (guidance cut, failed trial, regulator's rejection, executive exit, collapsed deal, large penalty)? The size of the cut or the firm's prominence is not one. If not, flag MEDIUM.",
   },
+  {
+    date: "2026-12-01",
+    title: "A known, owner-acknowledged data limit re-flagged as MEDIUM every run",
+    lesson:
+      "The 12-01 reviewer raised MEDIUM 'Analyst feed truncated for 15th consecutive run — sell rail persistently degraded' and said the rail was 'explicitly stood down'. Both halves were off: the truncation is the FMP plan's 10-item cap on price-target news (known since 2026-11-23, not an outage), and the run's own note says the sell rail STILL RUNS on the partial sample. Whether a truncated feed should stand the rail down is an open owner decision, already in every run's notes. A medium flips the email to NEEDS ATTENTION, so a permanent known condition turned every report red.",
+    check:
+      "An 'Analyst feed truncated (FMP: ...)' note is the KNOWN plan limit: do not raise it at all. Raise MEDIUM only if the note says 'Analyst feed unavailable' (an outage), or if a ↓FIRM sell was made on a name whose tag could not have come from the truncated sample. Read what the note says about the sell rail; do not assert the rail is stood down unless the note says so.",
+  },
 ];
 
 /** Renders the registry as a compact numbered block for the reviewer prompt. */

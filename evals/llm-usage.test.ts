@@ -87,3 +87,33 @@ describe("token meter", () => {
     expect(readFileSync(join(root, "lib/anthropic.ts"), "utf8")).toContain("return meterAnthropic(Sentry.instrumentAnthropicAiClient(");
   });
 });
+
+describe("Robinhood read calls name their tools", () => {
+  test("no read-only call ships the whole tool catalogue; executors are untouched", async () => {
+    const { rhReadServer } = await import("@/lib/robinhood-balance");
+    expect(rhReadServer("t", ["get_portfolio"]).tool_configuration).toEqual({ enabled: true, allowed_tools: ["get_portfolio"] });
+    expect(() => rhReadServer("t", [])).toThrow();
+    const root = join(import.meta.dir, "..");
+    // Every mcp_servers entry in the read-only files is either rhReadServer(...) or an inline object
+    // carrying tool_configuration — single-line OR multi-line. An unrestricted inline config fails.
+    for (const f of ["lib/robinhood-balance.ts", "app/api/verify/route.ts", "app/api/close-snapshot/route.ts"]) {
+      const s = readFileSync(join(root, f), "utf8");
+      for (const m of s.matchAll(/mcp_servers: \[([\s\S]*?)\],?\n/g)) {
+        const entry = m[1];
+        expect(`${f}: ${/rhReadServer\(|tool_configuration/.test(entry) ? "restricted" : entry.slice(0, 80)}`).toBe(`${f}: restricted`);
+      }
+    }
+    // The order executors are deliberately unchanged: they still use the shared mcpServer.
+    for (const f of ["app/api/trade/route.ts", "app/api/drop-check/route.ts", "app/api/earnings-exit/route.ts"]) {
+      const s = readFileSync(join(root, f), "utf8");
+      expect(s).toMatch(/content: "Execute the sells now, one at a time\." \}\],\n\s+mcp_servers: \[mcpServer\],/);
+    }
+    for (const f of ["app/api/trade/route.ts", "app/api/drop-check/route.ts", "app/api/earnings-exit/route.ts"]) {
+      const s = readFileSync(join(root, f), "utf8");
+      const lines = [...s.matchAll(/content: "Verify today's (sell|buy) orders\." \}\],\n\s+mcp_servers: (.+)\n/g)];
+      expect(lines.length).toBeGreaterThan(0);
+      for (const m of lines) expect(m[2]).toBe('[rhReadServer(accessToken, ["get_equity_orders"])],');
+    }
+    expect(readFileSync(join(root, "app/api/verify/route.ts"), "utf8")).toContain("with created_at_gte=");
+  });
+});

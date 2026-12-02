@@ -448,3 +448,17 @@ describe("a recompute of a withheld day does not publish from an unreconciled bo
     expect(a.slice(a.indexOf("result?.patchDateRefused === true"), a.indexOf("result?.patchDateRefused === true") + 200)).toContain("issues.push(");
   });
 });
+
+// ─── verify status: a failed read never claims "ok", and never downgrades a found mismatch ─────
+import { verifyStatus as _vs } from "@/lib/verify-status";
+describe("verify status fails closed", () => {
+  const all = { balance: true, positions: true, orders: true };
+  test("control: clean reads, nothing found → ok", () => expect(_vs(0, all)).toBe("ok"));
+  test("an unread order book is not ok", () => expect(_vs(0, { ...all, orders: false })).toBe("partial"));
+  test("a found mismatch stays a discrepancy when only the ORDERS read failed", () =>
+    expect(_vs(2, { ...all, orders: false })).toBe("discrepancy"));
+  test("balance/positions unread keeps its old routing", () => {
+    expect(_vs(1, { ...all, balance: false })).toBe("partial");
+    expect(_vs(0, { ...all, positions: false })).toBe("partial");
+  });
+});

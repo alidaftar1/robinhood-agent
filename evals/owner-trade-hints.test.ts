@@ -28,7 +28,7 @@ describe("likely-owner-trade hint", () => {
 
 describe("wiring: the hint never touches discrepancies or status", () => {
   const verify = readFileSync(`${import.meta.dir}/../app/api/verify/route.ts`, "utf8");
-  const hintBlock = verify.slice(verify.indexOf("const tradeRun = "), verify.indexOf('const status = discrepancies.length === 0 ? "ok"'));
+  const hintBlock = verify.slice(verify.indexOf("const tradeRun = "), verify.indexOf("const status = verifyStatus(discrepancies.length,"));
   test("the hint block only reads — no discrepancy/uncaptured/positionIssue mutation", () => {
     expect(hintBlock).toContain("likelyOwnerBuys(uncapturedOrders, tradeRun, today)");
     expect(hintBlock).toContain('typeof r.mainBuysOpen === "boolean"');   // anchored to the TRADE run only

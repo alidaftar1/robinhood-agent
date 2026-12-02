@@ -3,6 +3,27 @@ import Anthropic from "@anthropic-ai/sdk";
 const MCP_URL = "https://agent.robinhood.com/mcp/trading";
 
 /**
+ * The Robinhood MCP server for a READ-ONLY call, limited to the tools that call needs.
+ *
+ * Without allowed_tools every request carries the server's whole tool catalogue (dozens of tools,
+ * order placement included): measured 2026-12-01 at ~90,000-111,000 input tokens per call, ~70% of
+ * the day's model spend, for calls that each use one or two tools. Restricting it is also the
+ * safer shape — a read must not be able to reach an order tool.
+ *
+ * Read-only tool names only. The order EXECUTORS (place_equity_order) are deliberately not routed
+ * through here: placement may also need review_equity_order, and changing what the executor can
+ * see is a live-trading change to make and verify on its own.
+ */
+export const RH_READ_TOOLS = ["get_portfolio", "get_equity_positions", "get_equity_orders", "get_equity_quotes"] as const;
+export function rhReadServer(accessToken: string, tools: ReadonlyArray<(typeof RH_READ_TOOLS)[number]>) {
+  if (tools.length === 0) throw new Error("rhReadServer: name the tools the call needs");
+  return {
+    type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken,
+    tool_configuration: { enabled: true, allowed_tools: [...tools] },
+  };
+}
+
+/**
  * Turn the raw get_portfolio figures into two DIFFERENT numbers — keep them apart:
  *
  *  spendable    what the agent may BUY with. NEVER BORROW: the account moved to limited margin on
@@ -57,7 +78,7 @@ export async function fetchAgenticBalance(
 AGENTIC_BALANCE:{"buyingPower":"XX.XX","unleveragedBuyingPower":"XX.XX","totalValue":"XX.XX","cash":"XX.XX"}
 Use buying_power.buying_power for buyingPower, buying_power.unleveraged_buying_power for unleveragedBuyingPower, total_value for totalValue, and the top-level cash field for cash (total cash incl. unsettled). Output nothing else.`,
       messages: [{ role: "user", content: `Fetch live balance for account ${account}.` }],
-      mcp_servers: [{ type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken }],
+      mcp_servers: [rhReadServer(accessToken, ["get_portfolio"])],
       betas: ["mcp-client-2025-04-04"],
     }, { signal: controller.signal });
     clearTimeout(killTimer);
@@ -96,7 +117,7 @@ export async function fetchAgenticPositions(
 AGENTIC_POSITIONS:[{"symbol":"XX","quantity":"X","avgCost":"XX.XX"}]
 Use instrument_symbol for symbol, quantity for quantity, average_buy_price for avgCost. If no positions, output AGENTIC_POSITIONS:[]. Output nothing else.`,
       messages: [{ role: "user", content: `Fetch live positions for account ${account}.` }],
-      mcp_servers: [{ type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken }],
+      mcp_servers: [rhReadServer(accessToken, ["get_equity_positions"])],
       betas: ["mcp-client-2025-04-04"],
     }, { signal: controller.signal });
     clearTimeout(killTimer);
@@ -134,7 +155,8 @@ export async function fetchOwnerBuyEvidence(
     const res = await (anthropic.beta.messages as any).create({
       model: "claude-haiku-4-5-20251001",
       max_tokens: 1024,
-      system: `Call get_equity_orders for account ${account} to get its recent orders. Output exactly one line:
+      // created_at_gte: unfiltered, the tool returns up to 500 orders (~67k input tokens, 2026-12-01).
+      system: `Call get_equity_orders for account ${account} with created_at_gte=${since} to get its recent orders. Output exactly one line:
 OWNER_ORDERS:[{"symbol":"XX","side":"buy|sell","state":"XX","createdAtTs":"<created_at exactly as returned>","placedBy":"XX"}]
 Include only orders for these symbols: ${symbols.join(", ")}. Use instrument_symbol, side, state, created_at copied unchanged, and the placed_agent field copied exactly as returned (empty string if absent). If none, output OWNER_ORDERS:[]. Output nothing else.`,
       messages: [{ role: "user", content: `Fetch recent orders for account ${account}.` }],
