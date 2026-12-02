@@ -649,7 +649,8 @@ export function rollupChannels(
 // Score every tracked pick's forward return and roll up per channel. Read-only.
 export async function computeAttribution(
   today: string,
-): Promise<{ picks: PickOutcome[]; channels: ChannelStats[]; channelsBelowFloor: ChannelStats[]; pending: PendingSummary }> {
+): Promise<{ picks: PickOutcome[]; channels: ChannelStats[]; channelsBelowFloor: ChannelStats[]; pending: PendingSummary;
+  dataGaps: { ledgerReadFailed: boolean; missingTickerBars: string[]; missingSectorBars: string[] } }> {
   // Read-only path: a null (read error) is safe to treat as empty here — nothing is written.
   const ledger = await ledgerGet();
   const entries = Object.values(ledger ?? {});
@@ -737,7 +738,15 @@ export async function computeAttribution(
   const channelsBelowFloor = rollupChannels(picks, spyByDate, spyNow, barsByTicker, sectorBarsByEtf, (sc) => sc < INFLUENCER_BUY_FLOOR);
 
   picks.sort((a, b) => (b.returnPct ?? -Infinity) - (a.returnPct ?? -Infinity));
-  return { picks, channels, channelsBelowFloor, pending: above.pending };
+  // What could NOT be measured. A failed fetch drops that pick out of every average silently, which
+  // is harmless for a display and fail-OPEN for a decision built on it (lib/influencer-signals
+  // EARNED CHANNELS): a channel's losers vanish and its winners carry it over the bar.
+  const dataGaps = {
+    ledgerReadFailed: ledger == null,
+    missingTickerBars: [...new Set(entries.map(p => p.ticker))].filter(t => !barsByTicker.has(t)),
+    missingSectorBars: etfs.filter(e => !sectorBarsByEtf.has(e)),
+  };
+  return { picks, channels, channelsBelowFloor, pending: above.pending, dataGaps };
 }
 
 /**

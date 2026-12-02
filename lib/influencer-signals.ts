@@ -99,6 +99,30 @@ async function cacheSet(data: InfluencerCache): Promise<void> {
   ]);
 }
 
+/** Raw GET of a key; throws on a non-ok response or a missing config (callers fail closed). */
+async function redisGetRaw(key: string): Promise<string | null> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) throw new Error("Upstash not configured");
+  const res = await fetch(`${url}/get/${key}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) });
+  if (!res.ok) throw new Error(`Upstash ${res.status}`);
+  return ((await res.json()) as { result: string | null }).result;
+}
+/** SET that THROWS on any failure (missing config, HTTP error, a command error in the pipeline) —
+ *  redisPost above swallows all three, and a decision list must not be reported as saved when it wasn't. */
+async function redisSet(key: string, value: string): Promise<void> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) throw new Error("Upstash not configured");
+  const res = await fetch(`${url}/pipeline`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify([["SET", key, value, "EX", 30 * 86_400]]), signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`Upstash ${res.status}`);
+  const out = (await res.json()) as Array<{ result?: unknown; error?: string }>;
+  if (!Array.isArray(out) || out[0]?.error || out[0]?.result !== "OK") throw new Error(`Upstash SET failed: ${JSON.stringify(out).slice(0, 120)}`);
+}
+
 // ─── YouTube helpers ───────────────────────────────────────────────────────────
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
@@ -840,13 +864,52 @@ export function netScores(cache: InfluencerCache): Record<string, number> {
 // confidence) from at least MIN_BUY_CHANNELS DIFFERENT channels; several videos from one creator
 // count once. Net still ranks and still gates; this is an additional, independent bar.
 export const MIN_BUY_CHANNELS = 2;
-export function buyChannelCounts(cache: InfluencerCache): Record<string, number> {
+/** Distinct channels with a real buy call per ticker. With `earned`, only channels on that list count
+ *  — the sleeve's BUY bar (see EARNED CHANNELS below). Without it, every channel (display, email). */
+export function buyChannelCounts(cache: InfluencerCache, earned?: ReadonlySet<string>): Record<string, number> {
   const chans: Record<string, Set<string>> = {};
   for (const sig of cache.signals) {
     if (sig.confidence !== "high" && sig.confidence !== "medium") continue;   // same rule as the score: low adds nothing
+    if (earned && !earned.has(sig.channelName)) continue;
     for (const t of sig.tickers) (chans[t] ??= new Set()).add(sig.channelId || sig.channelName);
   }
   return Object.fromEntries(Object.entries(chans).map(([t, set]) => [t, set.size]));
+}
+
+// EARNED CHANNELS (owner decision 2026-12-02). After ~2 months all seven channels trailed SPY (sleeve
+// -22.8% since June); five of seven trailed even their own picks' sectors. A channel's buy call now
+// counts toward the two-channel bar only once the influencer ledger shows it EARNED that: at least
+// EARNED_MIN_PICKS picks measured against their own sector, beating it on average. Sector, not SPY,
+// so a channel is not judged by whether tech as a whole rose or fell. The ledger keeps recording
+// every channel's picks whether or not the sleeve buys, so a channel can earn its way back.
+// FAILS CLOSED: no list, a stale list, or an unreadable one = no channel earned = no sleeve buys.
+// Matched by DISPLAY NAME, as the ledger keys channels: a renamed channel starts its record over, and
+// two channels sharing a name would share one (none do today).
+export const EARNED_MIN_PICKS = 8;
+export const EARNED_MAX_AGE_DAYS = 5;   // the 8am autopilot refreshes it every weekday
+const EARNED_KEY = "robinhood:influencer-earned-channels";
+
+/** Pure: which channels have earned a vote, from the ledger's per-channel stats. */
+export function earnedChannels(stats: ReadonlyArray<{ channel: string; sectorPicks?: number; avgSectorAlphaPct?: number | null }>): string[] {
+  return stats.filter(c => (c.sectorPicks ?? 0) >= EARNED_MIN_PICKS && c.avgSectorAlphaPct != null && c.avgSectorAlphaPct > 0)
+    .map(c => c.channel).sort();
+}
+
+/** Pure: the earned set to trade on, or EMPTY when the stored list is missing, malformed or stale. */
+export function usableEarned(stored: unknown, today: string): Set<string> {
+  const s = stored as { asOf?: unknown; channels?: unknown } | null;
+  if (!s || typeof s.asOf !== "string" || !Array.isArray(s.channels)) return new Set();
+  const age = (Date.parse(`${today}T12:00:00Z`) - Date.parse(`${s.asOf}T12:00:00Z`)) / 86_400_000;
+  if (!(age >= 0 && age <= EARNED_MAX_AGE_DAYS)) return new Set();
+  return new Set(s.channels.filter((c): c is string => typeof c === "string"));
+}
+
+export async function saveEarnedChannels(channels: string[], asOf: string): Promise<void> {
+  await redisSet(EARNED_KEY, JSON.stringify({ asOf, channels }));
+}
+export async function readEarnedChannels(today: string): Promise<Set<string>> {
+  try { const raw = await redisGetRaw(EARNED_KEY); return usableEarned(raw ? JSON.parse(raw) : null, today); }
+  catch { return new Set(); }
 }
 /** The sleeve's buy bar: net ≥ the floor AND ≥ MIN_BUY_CHANNELS distinct channels. */
 export function sleeveBuyQualifies(net: number, channels: number): boolean {
@@ -892,12 +955,13 @@ export function isInfluencerRecovering(m: MomentumSignal | undefined): boolean {
  *  @param priceMap optional live prices for influencer tickers (fetched in trade route)
  *  @param momentum optional 5-day % change per ticker (downtrend screen)
  */
-export function formatInfluencerSignals(cache: InfluencerCache | null, priceMap?: Map<string, number>, momentum?: Map<string, MomentumSignal>, recentEarnings?: Map<string, import("./earnings").RecentEarnings>, upcomingEarnings?: Map<string, string>, today?: string, news?: Map<string, { direction: string; summary: string; date?: string }>, beatHistory?: Map<string, import("./earnings").EarningsBeatRecord>): string {
+export function formatInfluencerSignals(cache: InfluencerCache | null, priceMap?: Map<string, number>, momentum?: Map<string, MomentumSignal>, recentEarnings?: Map<string, import("./earnings").RecentEarnings>, upcomingEarnings?: Map<string, string>, today?: string, news?: Map<string, { direction: string; summary: string; date?: string }>, beatHistory?: Map<string, import("./earnings").EarningsBeatRecord>, earned?: ReadonlySet<string>): string {
   if (!cache || cache.signals.length === 0) return "";
 
   // Rank BUY-mentioned tickers by NET score (buy consensus − avoid dissent), highest first.
   const net = netScores(cache);
   const chanCount = buyChannelCounts(cache);
+  const earnedCount = earned ? buyChannelCounts(cache, earned) : null;
   const avoidOf = cache.avoidCounts ?? {};
   const sorted = Object.keys(cache.tickerCounts)
     // Off-index names are not buyable, so they are not shown. Filtered BEFORE the slice so all 12
@@ -971,7 +1035,13 @@ export function formatInfluencerSignals(cache: InfluencerCache | null, priceMap?
     const avoid = avoidOf[ticker] ?? 0;
     const scoreStr = avoid > 0 ? `net=${score} (${cache.tickerCounts[ticker]} buy − ${avoid} avoid)` : `net=${score}`;
     const nChan = chanCount[ticker] ?? 0;
-    const chanStr = nChan < MIN_BUY_CHANNELS ? `  ⚠${nChan} CHANNEL — NOT BUYABLE (needs ≥${MIN_BUY_CHANNELS})` : `  ${nChan} channels`;
+    // Without an earned list this cannot say anything about earned votes, so it says nothing (no
+    // "N earned" fallback that would tell the model every channel qualifies).
+    const nEarned = earnedCount ? (earnedCount[ticker] ?? 0) : null;
+    const chanStr = nChan < MIN_BUY_CHANNELS ? `  ⚠${nChan} CHANNEL — NOT BUYABLE (needs ≥${MIN_BUY_CHANNELS})`
+      : nEarned == null ? `  ${nChan} channels`
+      : nEarned < MIN_BUY_CHANNELS ? `  ${nChan} channels, ${nEarned} EARNED — NOT BUYABLE (needs ≥${MIN_BUY_CHANNELS} earned)`
+      : `  ${nChan} channels (${nEarned} earned)`;
     return `${flag} ${ticker.padEnd(6)}${priceStr.padEnd(9)}${momStr.padEnd(30)} ${scoreStr}${chanStr}${upEarnStr}${earnStr}${beatStr}${newsStr}  channels: ${channels}`;
   }).filter(Boolean).join("\n");
 
@@ -986,7 +1056,7 @@ NOT instead of it. Do not skip it just because your momentum table looks better.
 
 FILL THE SLEEVE ONLY ON A QUALIFYING SIGNAL — an empty sleeve is a valid, correct outcome:
 • "net" = creator BUY consensus (confidence-weighted) MINUS any AVOID calls from other creators. A higher net = broader, less-contested agreement. When a row shows a "(X buy − Y avoid)" split, creators DISAGREE on it — treat it as weaker than a clean-consensus name of the same net.
-• TWO CHANNELS REQUIRED (HARD, enforced in code): a pick needs a buy call from at least ${MIN_BUY_CHANNELS} DIFFERENT channels — several videos from one creator count once. A row marked "⚠1 CHANNEL — NOT BUYABLE" fails this bar whatever its net score; it is not a candidate.
+• TWO EARNED CHANNELS REQUIRED (HARD, enforced in code): a pick needs a buy call from at least ${MIN_BUY_CHANNELS} DIFFERENT channels that have EARNED a vote — ≥${EARNED_MIN_PICKS} tracked picks that beat their own sector on average. Several videos from one creator count once. A row marked "NOT BUYABLE" fails this bar whatever its net score; it is not a candidate. When no row is buyable, the sleeve stays in cash — the correct outcome, not a reason to stretch.
 • The score floor is HARD. Buy an influencer pick ONLY if its NET score is ≥ 3 (and it meets the channel bar above). If ANY ticker below is ≥ 3, you SHOULD buy 1–2 of them this run (target ~25% of the portfolio), UNLESS every qualifying pick is disqualified (price above the per-position cap, ⚠⚠ imminent earnings without a ✓SERIAL 📈EARN-RECORD, or no settled cash).
 • NEVER buy a pick with net < 3 — there is NO catalyst / rumor / "I like the thesis" exception to the score floor; a net < 3 is simply not a qualifying signal. In particular, an UNCONFIRMED M&A / acquisition / deal rumor is NOT a buy reason: rumor pops are binary (they evaporate if the deal is denied), and this sleeve buys creator momentum CONSENSUS, not deal speculation.
 • If NO pick is ≥ 3 this run, buy NOTHING in the sleeve — that is the CORRECT, expected outcome on a day with no qualifying signal, NOT a reason to stretch for a sub-threshold name. Do not manufacture a rationale to force a buy; leave the sleeve in cash and state "no pick ≥ 3" as the disqualifier.

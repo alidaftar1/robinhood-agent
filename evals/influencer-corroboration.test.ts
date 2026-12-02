@@ -101,7 +101,10 @@ describe("two-channel corroboration bar", () => {
   test("the prompt row marks a one-channel pick NOT BUYABLE", () => {
     const out = formatInfluencerSignals(cache);
     expect(out).toMatch(/AMD[^\n]*2 channels/);
-    expect(out).toMatch(/TWO CHANNELS REQUIRED/);
+    expect(out).toMatch(/TWO EARNED CHANNELS REQUIRED/);
+    // with an earned list, a 2-channel pick whose channels have not earned a vote is NOT BUYABLE
+    expect(formatInfluencerSignals(cache, undefined, undefined, undefined, undefined, undefined, undefined, undefined, new Set()))
+      .toMatch(/AMD[^\n]*2 channels, 0 EARNED — NOT BUYABLE/);
   });
 });
 
@@ -109,6 +112,6 @@ describe("the trade route enforces the channel bar in code", () => {
   test("the net-floor guard also checks sleeveBuyQualifies", async () => {
     const src = await Bun.file("app/api/trade/route.ts").text();
     expect(src).toContain("if (!sleeveBuyQualifies(net, ch)) {");
-    expect(src).toContain("const ch = influencerChannels[b.symbol] ?? 0;");
+    expect(src).toContain("const ch = influencerChannelsEarned[b.symbol] ?? 0;");   // earned channels only (2026-12-02)
   });
 });

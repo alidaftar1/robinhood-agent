@@ -236,6 +236,48 @@ function mkRun(id: string, tp: number | null, coolDays: number, over: Partial<Ba
   if (over.entryStopPct != null) cfg.onEntryStop = (date, symbol) => { exits.push({ date, symbol }); barredAt.set(symbol, dayNo.get(date) ?? 0); };
   return { v, cfg, exits };
 }
+// ── MEAN-REVERSION (ADDED 2026-12-02, owner: "run the mean-reversion backtest") ─────────────────
+// The live shadow screen (lib/mean-reversion screenMeanReversionCandidates): quality at or above the
+// day's median, >=15% under the 52-week high, down >=5% over 5 days, not down today, ranked by 5-day
+// drop x (0.5 + quality). The capture has no 1-day column, so today's move is taken from adjusted
+// closes (unknown → not eligible, as live treats an unmeasured day). NOT replicated: live's isBroken
+// exclusion (bearish news, downgrades, earnings within 3 days) — that history is not in the data.
+// The blend variants hold 4 momentum names and fill the rest of N with mean reversion: 4+3 at --n 7.
+function ret1d(date: string, sym: string): number | null {
+  const i = dayNo.get(date); if (i == null || i < 1) return null;
+  const a = priceOf(tradingDays[i - 1], sym), b = priceOf(date, sym);
+  return a && b ? (b / a - 1) * 100 : null;
+}
+function mrRanked(d: Parameters<StrategyVariant["pick"]>[0]): VariantPick[] {
+  const qs = d.rows.map(r => r.get("qualityPct")).filter((n): n is number => n != null).sort((a, b) => a - b);
+  const median = qs.length ? qs[Math.floor(qs.length / 2)] : null;
+  if (median == null) return [];
+  const out: VariantPick[] = [];
+  for (const r of d.rows) {
+    const qp = r.get("qualityPct"), dist = r.get("distFrom52wHigh"), c5 = r.get("change5d");
+    if (qp == null || qp < median || dist == null || dist > -15 || c5 == null || c5 > -5) continue;
+    const c1 = ret1d(d.date, r.symbol);
+    if (c1 == null || c1 < 0) continue;
+    out.push({ symbol: r.symbol, score: -c5 * (0.5 + qp) });
+  }
+  return out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+}
+const REL10 = (d: string, sym: string, r: number) => { const sr = sectorDayRet(d, sym); return sr != null && r - sr > -10; };
+function mkCustom(id: string, pick: (d: Parameters<StrategyVariant["pick"]>[0]) => VariantPick[], over: Partial<BacktestConfig> = {}): Run {
+  const v: StrategyVariant = { ...LIVE_PROXY, id, description: id, config: { maxPositions: N, maxPerSector: 3 }, pick };
+  return { v, cfg: { ...DEFAULT_BACKTEST, ...over }, exits: [] };
+}
+/** k momentum names (the live screen) + the rest mean-reversion, no overlap, live sector limits. */
+function blendPick(kMom: number) {
+  return (d: Parameters<StrategyVariant["pick"]>[0]) => {
+    const lim = liveLimit(d.date);
+    const mom = limited(LIVE_PROXY.pick(d, LIVE_PROXY.config), lim).slice(0, kMom);
+    const have = new Set(mom.map(p => p.symbol));
+    const mr = mrRanked(d).filter(p => !have.has(p.symbol));
+    return limited([...mom, ...mr], lim);
+  };
+}
+
 /** 5-trading-day return of `sym` ending at `date`, or null without both bars. */
 function ret5d(date: string, sym: string): number | null {
   const i = dayNo.get(date); if (i == null || i < 5) return null;
@@ -303,6 +345,11 @@ const RUNS: Run[] = [
   // rel10-reb5 is today's live cadence; compare the others to it, not to "live" above.
   ...[1, 5, 10, 20, 60].map(n => mkRun(`rel10-reb${n}`, null, 0, { rebalanceEveryDays: n,
     sameDayStopKeep: (d, sym, r) => { const sr = sectorDayRet(d, sym); return sr != null && r - sr > -10; } })),
+  // ADDED 2026-12-02: mean reversion alone (held 5/20/60 trading days), and blended with momentum.
+  ...[5, 20, 60].map(n => mkCustom(`mr-reb${n}`, d => limited(mrRanked(d), liveLimit(d.date)), { rebalanceEveryDays: n, sameDayStopKeep: REL10 })),
+  mkCustom("mr-reb20-nostop", d => limited(mrRanked(d), liveLimit(d.date)), { rebalanceEveryDays: 20, stopLossPct: null }),
+  mkCustom("blend4-3-reb5", blendPick(4), { rebalanceEveryDays: 5, sameDayStopKeep: REL10 }),
+  mkCustom("blend4-3-reb20", blendPick(4), { rebalanceEveryDays: 20, sameDayStopKeep: REL10 }),
 ];
 
 // ── run ─────────────────────────────────────────────────────────────────────

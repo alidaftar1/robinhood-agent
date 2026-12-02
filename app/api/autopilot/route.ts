@@ -14,7 +14,7 @@ import { computeAttribution, type ChannelStats, type PendingSummary } from "@/li
 import { computeSlippage, type SlippageStats } from "@/lib/slippage";
 import { computeSignalAttribution, type SignalStat } from "@/lib/signal-ledger";
 import { computeExitAttribution, type TriggerStat } from "@/lib/exit-ledger";
-import { getInfluencerSignals, buyChannelCounts, MIN_BUY_CHANNELS } from "@/lib/influencer-signals";
+import { getInfluencerSignals, buyChannelCounts, MIN_BUY_CHANNELS, earnedChannels, saveEarnedChannels, EARNED_MIN_PICKS } from "@/lib/influencer-signals";
 import { logReviewResult } from "@/lib/braintrust-trace";
 import { sendAlert } from "@/lib/alert";
 
@@ -611,9 +611,34 @@ export async function GET(request: Request) {
   // while being invisible in every return number, because it is already baked into the fill.
   let slippage: SlippageStats[] = [];
   try { slippage = computeSlippage(runs); } catch { /* best-effort */ }
-  try { ({ channels: ledgerChannels, channelsBelowFloor: ledgerBelowFloor, pending: ledgerPending } = await computeAttribution(today)); }
+  let ledgerGaps: { ledgerReadFailed: boolean; missingTickerBars: string[]; missingSectorBars: string[] } | null = null;
+  try { ({ channels: ledgerChannels, channelsBelowFloor: ledgerBelowFloor, pending: ledgerPending, dataGaps: ledgerGaps } = await computeAttribution(today)); }
   catch { ledgerFailed = true; /* best-effort, but SAID — see the block below */ }
   const agedChannels = ledgerChannels.filter((c) => c.avgReturnPct !== 0 || c.hitRatePct !== 0);
+  // EARNED CHANNELS for tomorrow's sleeve buys (lib/influencer-signals). Saved ONLY from a complete
+  // measurement: a failed ledger read, or any pick or sector ETF without price data, would drop
+  // picks out of the averages (a channel's losers can vanish), so the list is not refreshed — the
+  // old one ages out after EARNED_MAX_AGE_DAYS and the sleeve stops buying. Judged on the BUY-FLOOR
+  // cohort only (ledgerChannels): the sub-floor cohort is a control the sleeve never buys, and the
+  // ledger keeps the two apart on purpose.
+  let earnedLine = "";
+  const gaps = ledgerGaps ? [...ledgerGaps.missingTickerBars, ...ledgerGaps.missingSectorBars] : [];
+  if (ledgerFailed || !ledgerGaps || ledgerGaps.ledgerReadFailed) {
+    earnedLine = "YouTube earned-channel list NOT refreshed: the influencer ledger could not be read. The sleeve buys nothing until it is.";
+  } else if (gaps.length > 0) {
+    earnedLine = `YouTube earned-channel list NOT refreshed: no price data for ${gaps.slice(0, 8).join(", ")}${gaps.length > 8 ? ` and ${gaps.length - 8} more` : ""}, so some picks could not be scored. The sleeve buys nothing until a complete measurement.`;
+  } else {
+    const earned = earnedChannels(ledgerChannels);
+    try {
+      await saveEarnedChannels(earned, today);
+      earnedLine = earned.length > 0
+        ? `YouTube channels that have earned a vote (≥${EARNED_MIN_PICKS} buyable picks beating their own sector): ${earned.join(", ")}.`
+        : `No YouTube channel has earned a vote yet (needs ≥${EARNED_MIN_PICKS} buyable picks beating their own sector), so the sleeve does not buy.`;
+    } catch (e) {
+      console.warn("EARNED_CHANNELS_SAVE_FAILED", String(e));
+      earnedLine = "YouTube earned-channel list could not be SAVED; the sleeve buys nothing until it is.";
+    }
+  }
 
   // Signal-attribution ledger: which entry signals (★INS, ⚡NEWS, ↓FIRM, earnings record, …) have
   // predicted, from our own buys. Best-effort; empty until buys accumulate.
@@ -893,6 +918,7 @@ export async function GET(request: Request) {
     : ""}
 
   ${usageLine ? `<p style="margin:0 0 16px;font-size:12px;color:#6b7280">💲 ${escapeHtml(usageLine)}</p>` : ""}
+  ${earnedLine ? `<p style="margin:0 0 16px;font-size:12px;color:#6b7280">📺 ${escapeHtml(earnedLine)}</p>` : ""}
 
   ${signalBuysLogged > 0
     ? `<div style="background:#f0fdf4;border-left:4px solid #10b981;padding:12px 16px;margin-bottom:16px;border-radius:4px">

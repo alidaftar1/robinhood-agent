@@ -462,3 +462,60 @@ describe("verify status fails closed", () => {
     expect(_vs(0, { ...all, positions: false })).toBe("partial");
   });
 });
+
+// ─── Earned YouTube channels: no fresh evidence = no channel = no sleeve buy (owner, 2026-12-02) ─
+import { earnedChannels as _earned, usableEarned as _usable, buyChannelCounts as _bcc, sleeveBuyQualifies as _sbq, EARNED_MIN_PICKS as _EMP } from "@/lib/influencer-signals";
+describe("sleeve buys need channels that beat their sector", () => {
+  test("earned = enough sector-measured picks AND beating the sector on average", () => {
+    expect(_earned([
+      { channel: "A", sectorPicks: _EMP, avgSectorAlphaPct: 0.5 },        // earned
+      { channel: "B", sectorPicks: _EMP - 1, avgSectorAlphaPct: 9 },      // too few picks
+      { channel: "C", sectorPicks: 20, avgSectorAlphaPct: -0.1 },         // trails its sector
+      { channel: "D", sectorPicks: 20, avgSectorAlphaPct: null },         // unmeasured
+      { channel: "E", sectorPicks: 20, avgSectorAlphaPct: 0 },            // exactly even is not beating
+    ])).toEqual(["A"]);
+  });
+  test("a missing, malformed, stale or future-dated list = nobody earned", () => {
+    expect(_usable(null, "2026-12-02").size).toBe(0);
+    expect(_usable({ channels: ["A"] }, "2026-12-02").size).toBe(0);
+    expect(_usable({ asOf: "2026-12-02", channels: "A" }, "2026-12-02").size).toBe(0);
+    expect(_usable({ asOf: "2026-11-20", channels: ["A"] }, "2026-12-02").size).toBe(0);
+    expect(_usable({ asOf: "2026-12-09", channels: ["A"] }, "2026-12-02").size).toBe(0);
+  });
+  test("control: a fresh list is used", () => expect([..._usable({ asOf: "2026-11-30", channels: ["A", 7] }, "2026-12-02")]).toEqual(["A"]));
+  const cache = { refreshedAt: "2026-12-02", tickerCounts: { NVDA: 9 }, signals: [
+    { channelId: "1", channelName: "A", confidence: "high", tickers: ["NVDA"] },
+    { channelId: "2", channelName: "B", confidence: "high", tickers: ["NVDA"] },
+    { channelId: "3", channelName: "C", confidence: "medium", tickers: ["NVDA"] },
+  ] } as any;
+  test("with no earned channel a 3-channel, net-9 pick does not qualify", () => {
+    expect(_sbq(9, _bcc(cache, new Set())["NVDA"] ?? 0)).toBe(false);
+    expect(_sbq(9, _bcc(cache, new Set(["A"]))["NVDA"] ?? 0)).toBe(false);   // one earned is not two
+  });
+  test("control: two earned channels qualify, and the unfiltered count is unchanged", () => {
+    expect(_sbq(9, _bcc(cache, new Set(["A", "C"]))["NVDA"] ?? 0)).toBe(true);
+    expect(_bcc(cache)["NVDA"]).toBe(3);
+  });
+  test("wired: every sleeve BUY guard uses the earned count; owner-buy sorting keeps all channels", () => {
+    const t = readFileSync(new URL("../app/api/trade/route.ts", import.meta.url), "utf8");
+    expect(t).toContain("const aboveFloor = (b: { symbol: string }) => sleeveBuyQualifies(influencerNet[b.symbol] ?? 0, influencerChannelsEarned[b.symbol] ?? 0);");
+    expect(t).toContain("const ch = influencerChannelsEarned[b.symbol] ?? 0;");
+    expect(t).toContain("sleeveBuyQualifies(influencerNet[t] ?? 0, influencerChannelsEarned[t] ?? 0)");
+    expect(t).toContain("buyChannelCounts(influencerCache, await readEarnedChannels(today))");
+    expect(t).toContain("qualifies: (sym) => isSleeveEligible(sym) && sleeveBuyQualifies(influencerNet[sym] ?? 0, influencerChannels[sym] ?? 0)");
+  });
+});
+
+describe("the earned list is only saved from a complete, buy-floor measurement", () => {
+  const a = readFileSync(new URL("../app/api/autopilot/route.ts", import.meta.url), "utf8");
+  const block = a.slice(a.indexOf("let earnedLine = \"\";"), a.indexOf("// Signal-attribution ledger"));
+  test("judged on the buy-floor cohort only — never pooled with the sub-floor control", () => {
+    expect(block).toContain("const earned = earnedChannels(ledgerChannels);");
+    expect(block).not.toContain("ledgerBelowFloor");
+  });
+  test("a read failure or any missing price data skips the save (the old list ages out)", () => {
+    const save = block.indexOf("await saveEarnedChannels(");
+    expect(save).toBeGreaterThan(block.indexOf("ledgerGaps.ledgerReadFailed"));
+    expect(save).toBeGreaterThan(block.indexOf("} else if (gaps.length > 0) {"));
+  });
+});
