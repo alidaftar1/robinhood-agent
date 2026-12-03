@@ -32,7 +32,7 @@ import { shortlistAroundEarnings, emptyEarningsLookup, mergeEarningsLookups, rec
 import { IMMINENT_EARNINGS_DAYS, fetchEarningsForSymbols, fetchEarningsBeatHistory, hasPrintedBySession, normalizeReportDate, screenImminentEarningsBuys, type EarningsBeatRecord, type RecentEarnings } from "@/lib/earnings";
 import { logTradeRun } from "@/lib/braintrust-trace";
 import { inferSellStrategy } from "@/lib/run-store";
-import { fetchAgenticBalance, fetchAgenticPositions, fetchOwnerBuyEvidence, rhReadServer } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, fetchAgenticPositions, fetchOwnerBuyEvidence, rhReadServer, rhOrderServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 // The analysis writes its reasoning BEFORE the TRADE_DECISION line, so hitting the cap always cuts the
@@ -1788,7 +1788,7 @@ export async function GET(request: Request) {
       console.log("SELLS_RESOLVED", { requested: decision.sells.length, executable: sellsToExecute.length });
     }
 
-    const mcpServer = { type: "url", url: "https://agent.robinhood.com/mcp/trading", name: "robinhood", authorization_token: accessToken };
+    const mcpServer = rhOrderServer(accessToken); // place/review + 2 reads, no cancel — see lib/robinhood-balance
 
     // ── SESSION 2: Execute sells (Haiku, MCP) — sequential + verify + retry ───
     // Placing orders ONE AT A TIME (not "simultaneously") avoids the model dropping

@@ -7,7 +7,7 @@ import { saveRun, getLatestRun, recomputeDayReturn, type PositionSnapshot, type 
 import { sendAlert } from "@/lib/alert";
 import { recordExits } from "@/lib/exit-ledger";
 import { isMarketHoliday } from "@/lib/holidays";
-import { fetchAgenticBalance, rhReadServer } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, rhReadServer, rhOrderServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 
@@ -93,10 +93,12 @@ export async function GET(request: Request) {
       return Response.json({ dryRun: true, today, wouldSell: sellsToExecute });
     }
 
-    // ── Constrained executor (Haiku, MCP) — handed ONLY the sell list; cannot buy ─────
+    // ── Constrained executor (Haiku, MCP) — handed ONLY a code-written sell list. It is NOT
+    // tool-incapable of buying (place_equity_order can buy); no buy happens because the prompt is
+    // built in code with no untrusted text in it. Keep it that way. ─────
     // Same pattern as /api/trade + /api/drop-check: place one at a time, verify via
     // get_equity_orders, retry any that didn't ONCE, record only confirmed fills.
-    const mcpServer = { type: "url", url: "https://agent.robinhood.com/mcp/trading", name: "robinhood", authorization_token: accessToken };
+    const mcpServer = rhOrderServer(accessToken); // place/review + 2 reads, no cancel — see lib/robinhood-balance
 
     async function runSellSession(sells: Array<{ symbol: string; quantity: string }>, timeoutMs: number): Promise<boolean> {
       if (sells.length === 0) return true;

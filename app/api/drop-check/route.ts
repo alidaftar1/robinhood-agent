@@ -12,7 +12,7 @@ import { sendAlert } from "@/lib/alert";
 import { redisCommand } from "@/lib/run-store";
 import { recordExits, type ExitTrigger } from "@/lib/exit-ledger";
 import { isMarketHoliday } from "@/lib/holidays";
-import { fetchAgenticBalance, fetchRobinhoodPrevCloses, robinhoodPrevCloses, rhReadServer } from "@/lib/robinhood-balance";
+import { fetchAgenticBalance, fetchRobinhoodPrevCloses, robinhoodPrevCloses, rhReadServer, rhOrderServer } from "@/lib/robinhood-balance";
 
 export const maxDuration = 300;
 
@@ -248,8 +248,9 @@ export async function GET(request: Request) {
     // Take-profits are non-negotiable (always sold). A BUY cannot happen: no code path builds one
     // (sells come only from held positions), the reasoning model that ingests untrusted headlines
     // has no MCP token, and the MCP-enabled executor/verify calls receive only code-controlled
-    // sell/read prompts with no injected data. (place_equity_order is still a tool on the executor's
-    // MCP — safety is the code-controlled prompt + no injection reaching it, not tool removal.)
+    // sell/read prompts with no injected data. (The executor's MCP is cut to place/review + two reads,
+    // but place_equity_order can still buy — safety is the code-controlled prompt + no injection
+    // reaching it, not tool removal.)
     // Replaces the prior design where Sonnet held the token and "don't buy" was prompt-only, caught
     // after the fact by a detector that couldn't un-place an order.
     // SECTOR-RELATIVE CRASH STOP (lib/stopouts judgeSectorStops): a MAIN same-day stop is held in CODE
@@ -339,10 +340,12 @@ List only the names to HOLD on sympathy; every stop-loss not listed will be SOLD
       });
     }
 
-    // ── Constrained executor (Haiku, MCP) — handed ONLY the sell list; cannot buy ─────
+    // ── Constrained executor (Haiku, MCP) — handed ONLY a code-written sell list. It is NOT
+    // tool-incapable of buying (place_equity_order can buy); no buy happens because the prompt is
+    // built in code with no untrusted text in it. Keep it that way. ─────
     // Mirrors /api/trade's runSellSession/verifySells: place one at a time, verify each hit
     // Robinhood via get_equity_orders, retry any that didn't ONCE, record only confirmed fills.
-    const mcpServer = { type: "url", url: "https://agent.robinhood.com/mcp/trading", name: "robinhood", authorization_token: accessToken };
+    const mcpServer = rhOrderServer(accessToken); // place/review + 2 reads, no cancel — see lib/robinhood-balance
     const sellStrategyTag = (sym: string) => (influencerSymbols.has(sym) ? "influencer" : undefined);
 
     async function runSellSession(sells: Array<{ symbol: string; quantity: string }>, timeoutMs: number): Promise<boolean> {

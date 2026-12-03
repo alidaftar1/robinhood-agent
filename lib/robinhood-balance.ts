@@ -10,9 +10,7 @@ const MCP_URL = "https://agent.robinhood.com/mcp/trading";
  * the day's model spend, for calls that each use one or two tools. Restricting it is also the
  * safer shape — a read must not be able to reach an order tool.
  *
- * Read-only tool names only. The order EXECUTORS (place_equity_order) are deliberately not routed
- * through here: placement may also need review_equity_order, and changing what the executor can
- * see is a live-trading change to make and verify on its own.
+ * Read-only tool names only. The order EXECUTORS use rhOrderServer below.
  */
 export const RH_READ_TOOLS = ["get_portfolio", "get_equity_positions", "get_equity_orders", "get_equity_quotes"] as const;
 export function rhReadServer(accessToken: string, tools: ReadonlyArray<(typeof RH_READ_TOOLS)[number]>) {
@@ -20,6 +18,31 @@ export function rhReadServer(accessToken: string, tools: ReadonlyArray<(typeof R
   return {
     type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken,
     tool_configuration: { enabled: true, allowed_tools: [...tools] },
+  };
+}
+
+/**
+ * The Robinhood MCP server for an ORDER EXECUTOR: the constrained Haiku session handed a
+ * code-computed order list.
+ *
+ *  place_equity_order    the job.
+ *  review_equity_order   the broker's own tool description tells the model to review before placing;
+ *                        removing it would change how the executor behaves on live orders. Places nothing.
+ *  get_equity_positions  place_equity_order's description points the model here for
+ *  get_portfolio         shares_available_for_sells / buying_power when a review flags a problem.
+ *                        Without them a flagged order can stall instead of being placed or skipped
+ *                        with a reason. Read-only: they cannot place or cancel anything.
+ *
+ * Everything else is cut: cancel_equity_order (an executor must never cancel — a cancel outside
+ * /api/trade is a hard prohibition), crypto/option/advanced order placement, watchlists, alerts,
+ * bank and transfer reads. Fill verification stays a SEPARATE read call (rhReadServer with
+ * get_equity_orders).
+ */
+export const RH_ORDER_TOOLS = ["review_equity_order", "place_equity_order", "get_equity_positions", "get_portfolio"] as const;
+export function rhOrderServer(accessToken: string) {
+  return {
+    type: "url", url: MCP_URL, name: "robinhood", authorization_token: accessToken,
+    tool_configuration: { enabled: true, allowed_tools: [...RH_ORDER_TOOLS] },
   };
 }
 

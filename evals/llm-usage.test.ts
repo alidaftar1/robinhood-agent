@@ -89,7 +89,7 @@ describe("token meter", () => {
 });
 
 describe("Robinhood read calls name their tools", () => {
-  test("no read-only call ships the whole tool catalogue; executors are untouched", async () => {
+  test("no Robinhood call ships the whole tool catalogue; executors get place + review only", async () => {
     const { rhReadServer } = await import("@/lib/robinhood-balance");
     expect(rhReadServer("t", ["get_portfolio"]).tool_configuration).toEqual({ enabled: true, allowed_tools: ["get_portfolio"] });
     expect(() => rhReadServer("t", [])).toThrow();
@@ -103,10 +103,31 @@ describe("Robinhood read calls name their tools", () => {
         expect(`${f}: ${/rhReadServer\(|tool_configuration/.test(entry) ? "restricted" : entry.slice(0, 80)}`).toBe(`${f}: restricted`);
       }
     }
-    // The order executors are deliberately unchanged: they still use the shared mcpServer.
+    // The order executors see place + review only — never cancel_equity_order or the rest.
+    const { rhOrderServer } = await import("@/lib/robinhood-balance");
+    expect(rhOrderServer("t").tool_configuration).toEqual({ enabled: true, allowed_tools: ["review_equity_order", "place_equity_order", "get_equity_positions", "get_portfolio"] });
+    for (const banned of ["cancel_equity_order", "place_crypto_order", "place_option_order", "place_advanced_order"]) {
+      expect(rhOrderServer("t").tool_configuration.allowed_tools).not.toContain(banned);
+    }
     for (const f of ["app/api/trade/route.ts", "app/api/drop-check/route.ts", "app/api/earnings-exit/route.ts"]) {
       const s = readFileSync(join(root, f), "utf8");
-      expect(s).toMatch(/content: "Execute the sells now, one at a time\." \}\],\n\s+mcp_servers: \[mcpServer\],/);
+      const executors = [...s.matchAll(/content: "Execute the (?:sells|buys) now, one at a time\." \}\],\n\s+mcp_servers: \[(\w+)\],/g)];
+      expect(executors.length).toBe(f === "app/api/trade/route.ts" ? 2 : 1);
+      for (const m of executors) {
+        const decl = s.match(new RegExp(`const ${m[1]} = (.+);`));
+        expect(`${f}: ${decl?.[1]}`).toBe(`${f}: rhOrderServer(accessToken)`);
+      }
+      // EVERY mcp_servers entry in these routes is rhReadServer(...) or a variable declared as
+      // rhOrderServer(accessToken) — however the executor's prompt is worded.
+      const entries = [...s.matchAll(/mcp_servers: \[([^\]]*)\]/g)].map(m => m[1].trim());
+      expect(entries.length).toBeGreaterThan(executors.length);
+      for (const e of entries) {
+        const ok = e.startsWith("rhReadServer(") ||
+          (/^\w+$/.test(e) && [...s.matchAll(new RegExp(`(?:const|let) ${e} = (.+);`, "g"))].every(d => d[1] === "rhOrderServer(accessToken)") &&
+           new RegExp(`(?:const|let) ${e} = `).test(s));
+        expect(`${f}: ${ok ? "restricted" : e.slice(0, 80)}`).toBe(`${f}: restricted`);
+      }
+      expect(s).not.toContain("agent.robinhood.com/mcp");
     }
     for (const f of ["app/api/trade/route.ts", "app/api/drop-check/route.ts", "app/api/earnings-exit/route.ts"]) {
       const s = readFileSync(join(root, f), "utf8");
