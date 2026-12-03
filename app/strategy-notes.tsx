@@ -7,6 +7,13 @@ import React, { useState } from "react";
 const em = { color: "#e5e5e5", fontWeight: 600 } as const;
 const NOTES: { date: string; label: string; body: React.ReactNode }[] = [
   {
+    date: "2026-12-02",
+    label: "Influencer votes",
+    body: <>
+      The influencer sleeve used to buy a stock once at least 2 different YouTube channels recommended it. <span style={em}>Now only channels that have earned it count.</span> A channel earns a vote once at least 8 of its strong buy calls (the ones that would have been buyable) have been scored against their own sector, and on average they beat it. A buy still needs 2 such channels. The reason: the picks of all seven channels we follow trail the S&amp;P 500, and a stock that rises with its whole sector says nothing about the channel that picked it. On 12-02 no channel had earned a vote, so <span style={em}>the sleeve is in effect paused</span> and will stay in cash rather than buy. The ledger keeps scoring every channel, and one that builds the record starts counting again on its own. The list is rebuilt each weekday morning, but only from complete price data; a morning with gaps keeps the last complete list, and once that is more than 5 days old no channel counts. Holdings and their stops are unchanged, and the YouTube tag shown on main-book names (🎬INFL) still reflects all channels.
+    </>,
+  },
+  {
     date: "2026-11-05",
     label: "Main-book stops",
     body: <>

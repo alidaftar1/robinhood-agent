@@ -89,7 +89,7 @@ describe("token meter", () => {
 });
 
 describe("Robinhood read calls name their tools", () => {
-  test("no Robinhood call ships the whole tool catalogue; executors get place + review only", async () => {
+  test("no Robinhood read or executor call in these routes ships the whole tool catalogue; executors get place/review + two reads", async () => {
     const { rhReadServer } = await import("@/lib/robinhood-balance");
     expect(rhReadServer("t", ["get_portfolio"]).tool_configuration).toEqual({ enabled: true, allowed_tools: ["get_portfolio"] });
     expect(() => rhReadServer("t", [])).toThrow();
@@ -103,7 +103,7 @@ describe("Robinhood read calls name their tools", () => {
         expect(`${f}: ${/rhReadServer\(|tool_configuration/.test(entry) ? "restricted" : entry.slice(0, 80)}`).toBe(`${f}: restricted`);
       }
     }
-    // The order executors see place + review only — never cancel_equity_order or the rest.
+    // The order executors see place/review + two reads — never cancel_equity_order or the rest.
     const { rhOrderServer } = await import("@/lib/robinhood-balance");
     expect(rhOrderServer("t").tool_configuration).toEqual({ enabled: true, allowed_tools: ["review_equity_order", "place_equity_order", "get_equity_positions", "get_portfolio"] });
     for (const banned of ["cancel_equity_order", "place_crypto_order", "place_option_order", "place_advanced_order"]) {
