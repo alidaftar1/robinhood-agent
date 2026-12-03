@@ -7,6 +7,7 @@ import { createAnthropic } from "@/lib/anthropic";
 import { getRuns, hasAutopilotSentToday, markAutopilotSent, storeAutopilotConcerns, getStoredAutopilotConcerns, formatSummaryForEmail, escapeHtml, buildInferredSells, recentDaysMissingReturn, MAX_RUNS } from "@/lib/run-store";
 import { V1_TRACK_START } from "@/lib/risk-metrics";
 import { getUsage, usageDatesSince, type UsageRow } from "@/lib/llm-usage";
+import { spyTrendLine } from "@/lib/spy-trend";
 import { isMarketHoliday } from "@/lib/holidays";
 import { reviewRun, type ReviewConcern } from "@/lib/autopilot-review";
 import { reconcileDashboard, type ReconcileFinding } from "@/lib/dashboard-reconcile";
@@ -643,6 +644,16 @@ export async function GET(request: Request) {
   // Signal-attribution ledger: which entry signals (★INS, ⚡NEWS, ↓FIRM, earnings record, …) have
   // predicted, from our own buys. Best-effort; empty until buys accumulate.
   let signalStats: SignalStat[] = [];
+  // SPY vs its 100-day average, for the OWNER (lib/spy-trend). Information only: never an issue,
+  // never a trading input. "" when SPY is above and nothing changed. Capped at 8s — its Redis calls
+  // have no timeout of their own, and this line must never cost the whole report.
+  let spyLine = "";
+  try {
+    spyLine = await Promise.race([
+      spyTrendLine(today),
+      new Promise<string>((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000)),
+    ]);
+  } catch { spyLine = "SPY trend check unavailable today."; }
   // Model spend since the previous report (lib/llm-usage): yesterday, or Friday-Sunday on a Monday.
   // Informational only: never an issue, never blocks (getUsage is time-bounded).
   let usageLine = "";
@@ -800,6 +811,7 @@ export async function GET(request: Request) {
   <h2 style="margin:0 0 4px">Robinhood Agent — ${today} Report</h2>
   <p style="color:${statusColor};font-size:18px;font-weight:bold;margin:8px 0">${statusLabel}</p>
   ${selfHealed ? `<p style="color:#6b7280;font-size:13px;margin:4px 0">⚡ Trade cron was missing — auto-triggered and recovered.</p>` : ""}
+  ${spyLine ? `<p style="font-size:13px;margin:8px 0;color:${spyLine.startsWith("⚠") ? "#b45309" : "#374151"}${spyLine.startsWith("⚠") ? ";font-weight:bold" : ""}">${escapeHtml(spyLine)}</p>` : ""}
   <hr style="border:1px solid #e5e7eb;margin:16px 0"/>
 
   <table style="width:100%;border-collapse:collapse;margin-bottom:16px">
