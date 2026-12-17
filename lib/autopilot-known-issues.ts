@@ -458,6 +458,22 @@ export const KNOWN_ISSUES: KnownIssue[] = [
     check:
       "An 'Analyst feed truncated (FMP: ...)' note is the KNOWN plan limit: do not raise it at all. Raise MEDIUM only if the note says 'Analyst feed unavailable' (an outage), or if a ↓FIRM sell was made on a name whose tag could not have come from the truncated sample. Read what the note says about the sell rail; do not assert the rail is stood down unless the note says so.",
   },
+  {
+    date: "2026-12-16",
+    title: "Owner decisions re-raised as concerns every run, so the email said NEEDS ATTENTION every day",
+    lesson:
+      "From 12-04 to 12-16 every report carried NEEDS ATTENTION, almost always from MEDIUM concerns about things the owner had already decided: the expired conviction research (the owner chose on 2026-12-02 to let it lapse — it is retired, not a data gap), holding a serial earnings beater through its print (the hold rule, stated in the thesis), selling an owner buy that fits neither book (the owner-misfit rule the owner set), and sector weight that is under its cap. A banner that is always on carries no information, and the one real problem in the window (a top-up dropped off-rails, 12-15) sat among them.",
+    check:
+      "Do NOT raise: the 'conviction research WITHHELD' note (retired by the owner); a hold of a ⚠⚠ IMMINENT holding whose thesis cites its 📈EARN-RECORD ✓SERIAL; an 'owner-misfit' sell of an owner buy that the run says fits neither book; sector concentration that is within the code-enforced caps. Raise MEDIUM on these only when something is actually wrong: an imminent-earnings hold whose thesis does NOT cite a serial record, an owner-misfit sell of a name that IS on the shortlist or sleeve list, or a sector OVER its cap.",
+  },
+  {
+    date: "2026-12-15",
+    title: "A rebalance-day top-up of a retained-only holding was dropped, and the window's cash sat idle",
+    lesson:
+      "The 12-15 run decided a $190 LLY top-up. LLY was held but only RETAINED by the hysteresis band (not on the buy-allowlist), so the off-rails guard dropped it, and $196 (~10% of the book) stayed in cash for the whole window. Cause: every holding rendered '◆HELD' alike while the at-cap note said 'a top-up executes normally'. Fixed 2026-12-16: buyable holdings now render '◆HELD·TOP-UP OK', retained-only ones plain '◆HELD', and the slot note names the difference.",
+    check:
+      "On a rebalance day, was any main-book buy DROPPED off-rails for a name the book already holds? If so, MEDIUM: the model tried to top up a plain ◆HELD name — check whether any holding showed ◆HELD·TOP-UP OK that it could have used. Also MEDIUM if settled cash above ~5% of the book survives a whole open window with no buy and no stated reason (no TOP-UP OK holding, no new slot, caps).",
+  },
 ];
 
 /** Renders the registry as a compact numbered block for the reviewer prompt. */

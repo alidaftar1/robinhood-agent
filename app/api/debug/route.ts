@@ -75,8 +75,10 @@ export async function GET(request: Request) {
   // READ-ONLY MCP tool-schema introspection. Answers "does place_equity_order support fractional /
   // dollar-based (notional) orders?" by listing the tools and dumping place_equity_order's
   // inputSchema. This is a `tools/list` metadata call — it places NO order and mutates nothing.
-  // Uses getValidAccessToken() (Redis-first; MAY refresh+persist if within the 5-min expiry buffer —
-  // safe: prod also reads Redis-first, so this cannot break the cron's auth).
+  // Uses getValidAccessToken(), which MAY refresh+persist: near expiry, AND (since 2026-12-16) when
+  // Robinhood answers 401 to the stored token. So this probe heals a revoked token rather than
+  // showing the 401 — the TOKEN_REJECTED log line is where a rejection is recorded. Safe for the
+  // cron's auth: prod reads Redis-first and concurrent refreshes adopt the winner's token.
   if (url.searchParams.get("mcpToolSchema") === "1") {
     const dbg: Record<string, unknown> = {};
     try {

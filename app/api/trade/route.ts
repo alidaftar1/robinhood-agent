@@ -178,6 +178,8 @@ export async function GET(request: Request) {
       const { buy: dryBuy, retained: dryRetained } = buildV1Shortlist(marketData.stocks, dryEligible, { held: dryHeldMain });
       const dryShortlistTable = formatV1Shortlist(
         [...dryBuy, ...dryRetained], dryQuality?.scores ?? {}, marketData.insiderBuys, marketData.analystRatings, dryHeldMain,
+        // No buyable set: the preview does not model the gates live topUpOk applies, so it claims
+        // no TOP-UP OK rather than claim one the live run would not.
         new Map(), new Map(), new Map(), new Map(), today,
       );
 
@@ -291,10 +293,12 @@ export async function GET(request: Request) {
     if (agenticBalance) {
       console.log("AGENTIC_BALANCE_OK", { buyingPower: agenticBalance.buyingPower, totalValue: agenticBalance.totalValue });
     } else {
-      // MCP token likely expired — balance fetch timed out. Alert and abort rather than hanging 5min.
-      console.error("AGENTIC_BALANCE_MISSING — MCP token may be expired, aborting to avoid 5min hang");
-      await sendAlert("Trade cron aborted: MCP token expired", "Balance fetch returned nothing — Robinhood MCP token appears expired. Re-authenticate and update Vercel env vars.");
-      return Response.json({ skipped: true, reason: "mcp_token_expired" });
+      // getValidAccessToken refreshes a token Robinhood REJECTS (401) and throws if it cannot, but its
+      // check passes on a timeout too, so an empty balance read does not establish the cause. Say
+      // so: on 2026-12-03 a confident "token expired" sent the diagnosis the wrong way.
+      console.error("AGENTIC_BALANCE_MISSING — balance read returned nothing, aborting to avoid a 5min hang");
+      await sendAlert("Trade cron aborted: Robinhood balance read failed", "The balance read returned nothing, so the run stopped before deciding anything. No orders were placed. Cause not established: the token check at the start of the run found no rejection, but that check cannot tell a healthy token from a Robinhood timeout, so this is either a Robinhood timeout or a token problem the check could not see. Re-run /api/trade once Robinhood responds; if it fails again, check /api/debug?mcpToolSchema=1.");
+      return Response.json({ skipped: true, reason: "balance_read_failed" });
     }
 
     const priceMap = new Map<string, number>(marketData.stocks.map(s => [s.symbol, s.price]));
@@ -735,7 +739,29 @@ export async function GET(request: Request) {
     }
     console.log("EARN_RECORD_SCOPE", { held: heldIntoEarnings, reportedCandidates, imminentCandidates, fetched: beatSymbols.length, reused: shortlistEarn.beats.size });
 
-    const shortlistTable = formatV1Shortlist([...v1Buy, ...v1Retained], quality?.scores ?? {}, marketData.insiderBuys, marketData.analystRatings, heldMainSymbols, newsSignals, recentEarnings, influencerX, beatHistory, today);
+    // Which holdings the table may call ◆HELD·TOP-UP OK: held names a top-up of passes the gates we
+    // can know before the decision — on the buy-allowlist (off-rails guard), main buys open today
+    // (cadence gate), quality measured (quality gate), not blocked by the imminent-earnings gate run
+    // with the SAME inputs it uses at execution, and with at least MIN_BUY_DOLLARS of room under the
+    // per-position cap (the same maxPos/heldValue arithmetic as applyPerPositionCap). Not modelled:
+    // the sector dollar budget and the re-buy cooldown, which depend on the whole decision. Claiming
+    // more re-creates 2026-12-15 (LLY): the model tops up what the table calls buyable, code drops it,
+    // and the window's cash sits idle.
+    const topUpOk = (() => {
+      if (!buysOpen || mainBuysBlocked) return new Set<string>();
+      const beats = new Map(beatHistory);
+      for (const k of shortlistEarn.skipped) beats.delete(k.symbol);
+      const capRoom = maxPositionDollars(agenticBalance ? `$${agenticBalance.totalValue}` : portfolioCtx?.totalValue);
+      const heldValue = (sym: string) => {
+        const p = (portfolioCtx?.positions ?? []).find(pp => pp.symbol === sym);
+        return p ? (parseFloat(p.quantity) || 0) * (priceMap.get(sym) ?? (parseFloat(p.avgCost) || 0)) : 0;
+      };
+      const held = [...heldMainSymbols]
+        .filter(sym => v1ShortlistSet.has(sym) && capRoom - heldValue(sym) >= MIN_BUY_DOLLARS)
+        .map(symbol => ({ symbol }));
+      return new Set(screenImminentEarningsBuys(held, earningsDatesMap, earningsAsked, today, IMMINENT_EARNINGS_DAYS, beats).kept.map(b => b.symbol));
+    })();
+    const shortlistTable = formatV1Shortlist([...v1Buy, ...v1Retained], quality?.scores ?? {}, marketData.insiderBuys, marketData.analystRatings, heldMainSymbols, newsSignals, recentEarnings, influencerX, beatHistory, today, topUpOk);
     // Build the influencer section HERE (once) — after recentEarnings/news, so candidates carry the
     // SAME universal risk flags as the main book: 📊REPORTED, ⚠EARN/⚠⚠ IMMINENT (upcoming), ⚡NEWS.
     influencerSection = formatInfluencerSignals(influencerCache, priceMap, influencerMomentum, recentEarnings, perSymbolEarnings, today, newsSignals, beatHistory, earnedSet);

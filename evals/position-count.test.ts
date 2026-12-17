@@ -105,7 +105,9 @@ describe("the model can see its position count against target", () => {
     // app/api/trade exempts a top-up from the slot count on purpose, and the prompt never said so —
     // leaving the model with no stated way to deploy settled cash at the cap.
     const line = countLine(AT_CAP);
-    expect(line).toMatch(/TOP-UP of a name you already hold does not consume a slot/);
+    expect(line).toMatch(/TOP-UP of a holding marked ◆HELD·TOP-UP OK in the table does not consume a slot/);
+    // and it says the plain ◆HELD ones are NOT buyable (2026-12-15: LLY top-up dropped, window idle)
+    expect(line).toMatch(/plain ◆HELD is NOT buyable/);
     expect(line).toMatch(/per-position dollar cap/);
   });
 

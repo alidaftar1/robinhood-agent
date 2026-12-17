@@ -153,6 +153,9 @@ export function buildV1PromptFromScenario(scenario: Scenario, today: string): st
   const shortlistTable = formatV1Shortlist(
     [...buy, ...retained], {}, md.insiderBuys, md.analystRatings, heldMain,
     new Map(), new Map(), new Map(), new Map(), today,
+    // Held names on the buy list are top-up-able, as in production (route: topUpOk). Earnings and
+    // cadence gates are not modelled here; scenarios that need them set their own data.
+    new Set(buy.map((s) => s.symbol).filter((sym) => heldMain.has(sym))),
   );
   const earningsDates = Object.fromEntries(
     md.stocks.filter((s) => s.earningsDate).map((s) => [s.symbol, s.earningsDate as string]),
