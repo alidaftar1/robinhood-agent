@@ -21,7 +21,7 @@ import { recordSignalPicks, type SignalPick } from "@/lib/signal-ledger";
 import { recordExits, triggerFromReason, type ExitRecord } from "@/lib/exit-ledger";
 import { screenMeanReversionCandidates, recordMeanRevShadow } from "@/lib/mean-reversion";
 import { buildFeatureRows, recordFeatureCapture } from "@/lib/feature-capture";
-import { applySellRail, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
+import { applySellRail, dropFalseShortlistDrops, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
 import { TARGET_MAIN_POSITIONS } from "@/lib/position-target";
 import { screenGivebackStops, recordGivebackShadow } from "@/lib/giveback-shadow";
 import { fetchNewsSignals } from "@/lib/news";
@@ -1395,6 +1395,18 @@ export async function GET(request: Request) {
     // opened and sized on proceeds that never arrive. It therefore sees the MODEL's sells only —
     // code-added concentration trims (partial, exempt anyway) and owner-misfit exits come later.
     {
+      // "Fell off the shortlist" is checkable: drop a sell that claims it for a name still on the list.
+      const falseDrop = dropFalseShortlistDrops(decision.sells.filter(x => !isSleeveOwned(x)), railCtx);
+      if (falseDrop.dropped.length > 0) {
+        const stillSelling = new Set(falseDrop.sells);
+        decision.sells = decision.sells.filter(x => isSleeveOwned(x) || stillSelling.has(x));
+        buySizingAdjustments.push(...falseDrop.notes);
+        console.error("SELL_FALSE_SHORTLIST_DROP", { dropped: falseDrop.dropped });
+        await sendAlert(
+          `⚠️ Sell blocked: ${falseDrop.dropped.join(", ")} still on the shortlist — ${today}`,
+          falseDrop.notes.join("\n"),
+        ).catch(() => {});
+      }
       // Ownership, not the model's tag. The tag is model-emitted and never validated, so an
       // untagged sleeve exit would route to the MAIN rail and be judged on the 60-day main clock —
       // while the sleeve's clocks are 10/25 days and the prompt makes that rotation a MUST.
