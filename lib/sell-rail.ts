@@ -264,3 +264,36 @@ export function dropUnverifiedStaleSells(
     return { sells, dropped: [], notes: [] };
   }
 }
+
+/**
+ * UNMEASURED IS NOT "FELL OFF THE SHORTLIST" (2026-12-23). The shortlist is built from the momentum
+ * fetch, so a held index name whose fetch failed is missing from it exactly like a name that lost
+ * eligibility: the prompt says sell it, and justifiedReason calls that a proven, uncapped exit.
+ * A failed fetch is a fact about us, not the company. Drops FULL exits of such names unless some
+ * OTHER reason is provable. Trims pass. Does not stand down on degraded evidence: this is the
+ * degraded case. /api/drop-check stops do not come through here.
+ */
+export function dropUnmeasuredExits(
+  sells: TradeDecisionSell[],
+  ctx: SellRailContext,
+  isUnmeasured: (symbol: string) => boolean,
+): SellRailResult {
+  const asRanked: SellRailContext = { ...ctx, stillRanked: (s) => isUnmeasured(s) || ctx.stillRanked(s) };
+  const kept: TradeDecisionSell[] = [];
+  const dropped: string[] = [];
+  const notes: string[] = [];
+  for (const s of sells) {
+    const symbol = String(s.symbol ?? "");
+    const pos = ctx.positionOf(symbol);
+    if (!pos || !isUnmeasured(symbol) || !isFullExit(s, pos.quantity) || justifiedReason(symbol, asRanked)) {
+      kept.push(s);
+      continue;
+    }
+    dropped.push(symbol);
+    notes.push(
+      `${symbol} SELL DROPPED — no momentum data for this held name this run, so its absence from the ` +
+      `shortlist is a data gap, not a verdict, and no other exit reason could be verified.`,
+    );
+  }
+  return { sells: kept, dropped, notes };
+}
