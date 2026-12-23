@@ -21,7 +21,7 @@ import { recordSignalPicks, type SignalPick } from "@/lib/signal-ledger";
 import { recordExits, triggerFromReason, type ExitRecord } from "@/lib/exit-ledger";
 import { screenMeanReversionCandidates, recordMeanRevShadow } from "@/lib/mean-reversion";
 import { buildFeatureRows, recordFeatureCapture } from "@/lib/feature-capture";
-import { applySellRail, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
+import { applySellRail, dropUnmeasuredExits, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
 import { TARGET_MAIN_POSITIONS } from "@/lib/position-target";
 import { screenGivebackStops, recordGivebackShadow } from "@/lib/giveback-shadow";
 import { fetchNewsSignals } from "@/lib/news";
@@ -1395,6 +1395,21 @@ export async function GET(request: Request) {
     // opened and sized on proceeds that never arrive. It therefore sees the MODEL's sells only —
     // code-added concentration trims (partial, exempt anyway) and owner-misfit exits come later.
     {
+      // A held index name with no momentum reading is absent from the shortlist by DATA GAP. Runs
+      // before the rail, which would otherwise accept that absence as a proven, uncapped exit.
+      const measured = new Set(marketData.stocks.filter(st => typeof st.mom12_1 === "number").map(st => st.symbol));
+      const gap = dropUnmeasuredExits(
+        decision.sells.filter(x => !isSleeveOwned(x)), railCtx, (sym) => sp500Set.has(sym) && !measured.has(sym));
+      if (gap.dropped.length > 0) {
+        const gapDropped = new Set(gap.dropped);
+        decision.sells = decision.sells.filter(x => isSleeveOwned(x) || !gapDropped.has(x.symbol) || gap.sells.includes(x));
+        buySizingAdjustments.push(...gap.notes);
+        console.error("SELL_UNMEASURED_DROPPED", { dropped: gap.dropped });
+        await sendAlert(
+          `⚠️ Sell blocked: no market data for ${gap.dropped.join(", ")} — ${today}`,
+          gap.notes.join("\n"),
+        ).catch(() => {});
+      }
       // Ownership, not the model's tag. The tag is model-emitted and never validated, so an
       // untagged sleeve exit would route to the MAIN rail and be judged on the 60-day main clock —
       // while the sleeve's clocks are 10/25 days and the prompt makes that rotation a MUST.

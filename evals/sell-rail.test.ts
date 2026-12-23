@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { applySellRail, justifiedReason, MAX_DISCRETIONARY_EXITS, LOSS_DISCIPLINE_PCT, type SellRailContext } from "@/lib/sell-rail";
+import { applySellRail, dropUnmeasuredExits, justifiedReason, MAX_DISCRETIONARY_EXITS, LOSS_DISCIPLINE_PCT, type SellRailContext } from "@/lib/sell-rail";
 
 // Measured 2026-09-29: with a count target pointed at the free-a-slot judgment, the production
 // model proposed selling the ENTIRE main book in 1 of 4 runs. Under T+1 the paired buys cannot
@@ -138,5 +138,27 @@ describe("the rail bounds restructuring, never risk", () => {
     // against a 6-name target — a legitimate consolidation there is larger than the off-window cap.
     expect(applySellRail(exits(11), ctx(), 5).dropped).toHaveLength(6);
     expect(applySellRail(exits(5), ctx(), 5).dropped).toHaveLength(0);
+  });
+});
+
+describe("unmeasured held name is a data gap, not a shortlist exit (2026-12-23)", () => {
+  const ctx = {
+    positionOf: () => ({ avgCost: 100, price: 110, quantity: 1 }),
+    stillRanked: () => false,
+    hasBearishNews: (s: string) => s === "NEWS",
+    hasDowngrade: () => false,
+    daysToEarnings: () => null,
+    isStale: () => false,
+    isOverConcentrationCap: () => false,
+    reportedRecently: () => false,
+  };
+  const exit = (symbol: string) => ({ symbol, exit: "all" as const });
+
+  test("drops only the unprovable full exit of an unmeasured name", () => {
+    const sells = [exit("GAP"), exit("NEWS"), exit("OFF"), { symbol: "TRIM", fraction: 0.5 }];
+    const r = dropUnmeasuredExits(sells, ctx, (s) => s !== "OFF");
+    expect(r.dropped).toEqual(["GAP"]);
+    expect(r.sells.map((s) => s.symbol)).toEqual(["NEWS", "OFF", "TRIM"]);
+    expect(r.notes[0]).toContain("GAP SELL DROPPED");
   });
 });

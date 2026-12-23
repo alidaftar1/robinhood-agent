@@ -474,6 +474,14 @@ export const KNOWN_ISSUES: KnownIssue[] = [
     check:
       "On a rebalance day, was any main-book buy DROPPED off-rails for a name the book already holds? If so, MEDIUM: the model tried to top up a plain ◆HELD name — check whether any holding showed ◆HELD·TOP-UP OK that it could have used. Also MEDIUM if settled cash above ~5% of the book survives a whole open window with no buy and no stated reason (no TOP-UP OK holding, no new slot, caps).",
   },
+  {
+    date: "2026-12-23",
+    title: "A held name with no momentum data reads as 'fell off the shortlist'",
+    lesson:
+      "Found by code trace (not seen live): the shortlist is built from the momentum fetch, so a held index name whose fetch fails is absent from the table, the prompt says to sell it, and the sell rail counted that absence as a proven, uncapped exit. The universe floor (350) tolerates many missing names. Guard: dropUnmeasuredExits drops such a full exit unless another reason is provable.",
+    check:
+      "Is there a main-book 'shortlist-drop' sell, or a 'SELL DROPPED — no momentum data' note? A repeated note for the same name means its price feed is broken. MEDIUM if a shortlist-drop sell executed on a day when stocksLoaded was well below the usual ~500.",
+  },
 ];
 
 /** Renders the registry as a compact numbered block for the reviewer prompt. */
