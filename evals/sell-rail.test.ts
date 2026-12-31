@@ -185,3 +185,43 @@ describe("unmeasured held name is a data gap, not a shortlist exit (2026-12-23)"
     expect(r.notes[0]).toContain("GAP SELL DROPPED");
   });
 });
+
+describe("claim guards never block what the rail itself would not (review 2026-12-31)", () => {
+  const base = {
+    stillRanked: () => true,
+    hasBearishNews: () => false,
+    hasDowngrade: () => false,
+    daysToEarnings: () => null,
+    isStale: () => false,
+    isOverConcentrationCap: () => false,
+    reportedRecently: () => false,
+  };
+  const unpriced = { ...base, positionOf: () => ({ avgCost: 100, price: undefined, quantity: 1 }) };
+  const priced = { ...base, positionOf: () => ({ avgCost: 100, price: 110, quantity: 2 }) };
+
+  test("no price → the shortlist-drop guard keeps the exit (a deep loser must stay sellable)", () => {
+    const r = dropFalseShortlistDrops([{ symbol: "X", exit: "all" as const, reason: "shortlist-drop" }], unpriced);
+    expect(r.dropped).toEqual([]);
+  });
+  test("no price → the unmeasured guard keeps the exit", () => {
+    const r = dropUnmeasuredExits([{ symbol: "X", exit: "all" as const }], { ...unpriced, stillRanked: () => false }, () => true);
+    expect(r.dropped).toEqual([]);
+  });
+  test("a trim labelled shortlist-drop passes", () => {
+    const r = dropFalseShortlistDrops([{ symbol: "X", fraction: 0.5, reason: "shortlist-drop" }], priced);
+    expect(r.dropped).toEqual([]);
+  });
+  test("control: a priced full exit of a still-ranked name IS dropped", () => {
+    const r = dropFalseShortlistDrops([{ symbol: "X", exit: "all" as const, reason: "shortlist-drop" }], priced);
+    expect(r.dropped).toEqual(["X"]);
+  });
+  test("route: unmeasured means FETCH failed, not short history; shortlist guard stands down on degraded evidence", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(import.meta.dir, "..", "app/api/trade/route.ts"), "utf8");
+    expect(src).toContain("const fetched = new Set(marketData.stocks.map(st => st.symbol));");
+    expect(src).toContain("(sym) => sp500Set.has(sym) && !fetched.has(sym)");
+    expect(src).toMatch(/const falseDrop = evidenceDegraded\s*\?/);
+    expect(src.indexOf("const evidenceDegraded")).toBeLessThan(src.indexOf("const falseDrop"));
+  });
+});

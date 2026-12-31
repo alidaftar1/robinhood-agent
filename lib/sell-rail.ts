@@ -279,7 +279,13 @@ export function dropFalseShortlistDrops(sells: TradeDecisionSell[], ctx: SellRai
     const notes: string[] = [];
     for (const s of sells) {
       const symbol = String(s.symbol ?? "");
-      if (triggerFromReason(s.reason) !== "shortlist-drop" || !ctx.positionOf(symbol)
+      const pos = ctx.positionOf(symbol);
+      if (triggerFromReason(s.reason) !== "shortlist-drop" || !pos
+        // Trims pass, as in applySellRail: reducing a position is not what this bounds.
+        || !isFullExit(s, pos.quantity)
+        // No price: loss discipline and staleness cannot fire, so a deep loser would look
+        // unjustified. Unknown must not mean blockable — the same exemption as applySellRail.
+        || pos.price == null || !Number.isFinite(pos.price)
         || !ctx.stillRanked(symbol) || justifiedReason(symbol, ctx)) {
         kept.push(s);
         continue;
@@ -321,7 +327,11 @@ export function dropUnmeasuredExits(
     for (const s of sells) {
       const symbol = String(s.symbol ?? "");
       const pos = ctx.positionOf(symbol);
-      if (!pos || !isUnmeasured(symbol) || !isFullExit(s, pos.quantity) || justifiedReason(symbol, asRanked)) {
+      if (!pos || !isUnmeasured(symbol) || !isFullExit(s, pos.quantity)
+        // No price: the same exemption as applySellRail — a name with a failed fetch often has no
+        // price either, and without one loss discipline cannot fire, so a deep loser would be held.
+        || pos.price == null || !Number.isFinite(pos.price)
+        || justifiedReason(symbol, asRanked)) {
         kept.push(s);
         continue;
       }

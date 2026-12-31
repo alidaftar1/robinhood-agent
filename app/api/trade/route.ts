@@ -1395,8 +1395,26 @@ export async function GET(request: Request) {
     // opened and sized on proceeds that never arrive. It therefore sees the MODEL's sells only —
     // code-added concentration trims (partial, exempt anyway) and owner-misfit exits come later.
     {
+      // Both news and analyst ratings fail to an EMPTY map on an outage or a missing key, which
+      // would make every bearish-news/downgrade exit unverifiable — the rail tightening exactly
+      // when its evidence is weakest.
+      // A failed feed (status) OR an empty map: "ok" only means a 200 with a list, and a plan change can
+      // return an empty or all-filtered list — with no downgrade data the rail must not bound exits.
+      // Computed HERE, before the claim guards, so the shortlist-drop guard can stand down on the
+      // same evidence the rail does.
+      const evidenceDegraded =
+        // "truncated" is EXCLUDED on purpose: it was reported as "ok" before 2026-11-23, and relabelling
+        // it must not silently switch this live guard off on every run (the capped FMP plan truncates
+        // daily). Whether a truncated feed should stand the rail down is the OWNER's call, flagged
+        // 2026-11-23 — a label change is not that decision (CLAUDE.md: keep the decision and the claim
+        // separate). The empty-map test below still catches the usual all-filtered day, as before.
+        (marketData.analystFeedStatus !== "ok" && marketData.analystFeedStatus !== "truncated") || Object.keys(marketData.analystRatings ?? {}).length === 0 || newsSignals.size === 0;
       // "Fell off the shortlist" is checkable: drop a sell that claims it for a name still on the list.
-      const falseDrop = dropFalseShortlistDrops(decision.sells.filter(x => !isSleeveOwned(x)), railCtx);
+      // Stands down when news/analyst evidence is degraded, like the rail: a mislabelled sell with a
+      // real news or downgrade reason would otherwise look unprovable and be blocked.
+      const falseDrop = evidenceDegraded
+        ? { sells: decision.sells.filter(x => !isSleeveOwned(x)), dropped: [] as string[], notes: [] as string[] }
+        : dropFalseShortlistDrops(decision.sells.filter(x => !isSleeveOwned(x)), railCtx);
       if (falseDrop.dropped.length > 0) {
         const stillSelling = new Set(falseDrop.sells);
         decision.sells = decision.sells.filter(x => isSleeveOwned(x) || stillSelling.has(x));
@@ -1407,14 +1425,17 @@ export async function GET(request: Request) {
           falseDrop.notes.join("\n"),
         ).catch(() => {});
       }
-      // A held index name with no momentum reading is absent from the shortlist by DATA GAP. Runs
-      // before the rail, which would otherwise accept that absence as a proven, uncapped exit.
-      const measured = new Set(marketData.stocks.filter(st => typeof st.mom12_1 === "number").map(st => st.symbol));
+      // A held index name whose market-data FETCH failed is absent from the shortlist by DATA GAP.
+      // Runs before the rail, which would otherwise accept that absence as a proven, uncapped exit.
+      // "Fetched" = present in marketData.stocks at all (getMarketData drops failed fetches). NOT
+      // "has a mom12_1": a fetched name with under 253 closes (recent listing, split-blanked bars)
+      // has mom12_1 null for MONTHS, and treating that as a passing gap would block every exit of it.
+      const fetched = new Set(marketData.stocks.map(st => st.symbol));
       const gap = dropUnmeasuredExits(
-        decision.sells.filter(x => !isSleeveOwned(x)), railCtx, (sym) => sp500Set.has(sym) && !measured.has(sym));
+        decision.sells.filter(x => !isSleeveOwned(x)), railCtx, (sym) => sp500Set.has(sym) && !fetched.has(sym));
       if (gap.dropped.length > 0) {
-        const gapDropped = new Set(gap.dropped);
-        decision.sells = decision.sells.filter(x => isSleeveOwned(x) || !gapDropped.has(x.symbol) || gap.sells.includes(x));
+        const keptGap = new Set(gap.sells);
+        decision.sells = decision.sells.filter(x => isSleeveOwned(x) || keptGap.has(x));
         buySizingAdjustments.push(...gap.notes);
         console.error("SELL_UNMEASURED_DROPPED", { dropped: gap.dropped });
         await sendAlert(
@@ -1434,18 +1455,7 @@ export async function GET(request: Request) {
       const railMax = buysOpen
         ? Math.max(MAX_DISCRETIONARY_EXITS, Math.ceil((mainHeldForRail - TARGET_MAIN_POSITIONS) / 2))
         : MAX_DISCRETIONARY_EXITS;
-      // Both news and analyst ratings fail to an EMPTY map on an outage or a missing key, which
-      // would make every bearish-news/downgrade exit unverifiable — the rail tightening exactly
-      // when its evidence is weakest.
-      // A failed feed (status) OR an empty map: "ok" only means a 200 with a list, and a plan change can
-      // return an empty or all-filtered list — with no downgrade data the rail must not bound exits.
-      const evidenceDegraded =
-        // "truncated" is EXCLUDED on purpose: it was reported as "ok" before 2026-11-23, and relabelling
-        // it must not silently switch this live guard off on every run (the capped FMP plan truncates
-        // daily). Whether a truncated feed should stand the rail down is the OWNER's call, flagged
-        // 2026-11-23 — a label change is not that decision (CLAUDE.md: keep the decision and the claim
-        // separate). The empty-map test below still catches the usual all-filtered day, as before.
-        (marketData.analystFeedStatus !== "ok" && marketData.analystFeedStatus !== "truncated") || Object.keys(marketData.analystRatings ?? {}).length === 0 || newsSignals.size === 0;
+      // evidenceDegraded: computed at the top of this block (the claim guards read it too).
       // RECORDED, not just logged. Standing down is correct — but it disables a live guard, and a
       // guard that switches itself off silently is indistinguishable from one that is working. A
       // persistent provider failure (plan change → 403, expired key) degrades evidence on EVERY
