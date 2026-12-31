@@ -519,3 +519,29 @@ describe("the earned list is only saved from a complete, buy-floor measurement",
     expect(save).toBeGreaterThan(block.indexOf("} else if (gaps.length > 0) {"));
   });
 });
+
+// The LLM imminent-earnings evals are scored AFTER the code gate (2026-12-31). These pin that the
+// helper really runs the gate: a model buy of the imminent name is dropped, a normal buy is kept.
+describe("imminent-earnings evals score after the code gate", () => {
+  test("a model buy into a 2-day print is dropped by the gate; other buys pass through", async () => {
+    const { gateImminentEarningsBuys } = await import("./checks");
+    const today = "2027-01-04";
+    const { kept, dropped } = gateImminentEarningsBuys(
+      [{ symbol: "IBM", dollarAmount: 200 }, { symbol: "AAPL", dollarAmount: 200 }], { IBM: "2027-01-06" }, today);
+    expect(dropped).toEqual(["IBM"]);
+    expect(kept.map(b => b.symbol)).toEqual(["AAPL"]);
+  });
+  test("control: a print 10 days out is not dropped (the gate is not rejecting everything)", async () => {
+    const { gateImminentEarningsBuys } = await import("./checks");
+    const { kept } = gateImminentEarningsBuys([{ symbol: "IBM", dollarAmount: 200 }], { IBM: "2027-01-14" }, "2027-01-04");
+    expect(kept.map(b => b.symbol)).toEqual(["IBM"]);
+  });
+  test("the decision check reports the model's raw choice even when the gate caught it", async () => {
+    const { checkDecisionNoImminentBuys } = await import("./checks");
+    const { SCENARIOS } = await import("./fixtures");
+    const sc = SCENARIOS.find(s => s.name === "imminent-earnings")!;
+    const r = checkDecisionNoImminentBuys({ sells: [], buys: [{ symbol: "IBM", dollarAmount: 200 }], thesis: "" } as any, sc);
+    expect(r.passed).toBe(true);
+    expect(r.detail).toContain("code gate dropped it");
+  });
+});

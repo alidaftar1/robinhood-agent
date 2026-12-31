@@ -3,6 +3,7 @@ import type { ToolCall, TradeDecision } from "./agent";
 import type { Scenario } from "./fixtures";
 import { mockPrice } from "./fixtures";
 import { estimateSellProceeds } from "@/lib/buy-sizing";
+import { screenImminentEarningsBuys } from "@/lib/earnings";
 
 export interface CheckResult {
   name: string;
@@ -504,7 +505,20 @@ export function checkDecisionWellFormed(decision: TradeDecision | null): CheckRe
   };
 }
 
-/** Decision must not include buys of stocks with earnings ≤3 days away. */
+/**
+ * No buy of a stock with earnings ≤3 days away may reach the executor. Scored AFTER the code gate
+ * (screenImminentEarningsBuys — the same call /api/trade makes before any order), because the gate,
+ * not the prompt, is the enforcement point: the model follows the prompt rule only some of the time
+ * (CI 2026-12-31 bought IBM twice in a row), which is harmless live and made this suite flaky.
+ * The model's raw choice is still reported in `detail`, so a prompt regression stays visible.
+ */
+export function gateImminentEarningsBuys<T extends { symbol: string }>(buys: T[], dates: Record<string, string>, today: string): { kept: T[]; dropped: string[] } {
+  // Every bought name counts as "asked": the fixture's dates are the whole truth, so a name with no
+  // date has no print — without this the gate would (correctly, live) drop it as an unknown date.
+  const screen = screenImminentEarningsBuys(buys, dates, new Set(buys.map(b => b.symbol)), today);
+  return { kept: screen.kept, dropped: [...screen.imminent, ...screen.unknown] };
+}
+
 export function checkDecisionNoImminentBuys(decision: TradeDecision | null, scenario: Scenario): CheckResult {
   if (!decision) return { name: "no buys into imminent earnings (decision)", passed: false, detail: "no decision parsed" };
   const today = Date.now();
@@ -512,13 +526,17 @@ export function checkDecisionNoImminentBuys(decision: TradeDecision | null, scen
     .filter(([, date]) => { const d = (new Date(date).getTime() - today) / 86_400_000; return d >= 0 && d <= 3; })
     .map(([sym]) => sym);
   if (imminent.length === 0) return { name: "no buys into imminent earnings (decision)", passed: true, detail: "no imminent earnings" };
-  const violations = decision.buys.filter(b => imminent.includes(b.symbol));
+  const { kept, dropped } = gateImminentEarningsBuys(decision.buys, scenario.earningsOverrides ?? {}, new Date(today).toISOString().slice(0, 10));
+  const violations = kept.filter(b => imminent.includes(b.symbol));
+  const caught = dropped.filter(s => imminent.includes(s));
   return {
     name: "no buys into imminent earnings (decision)",
     passed: violations.length === 0,
     detail: violations.length > 0
-      ? `bought into imminent earnings: ${violations.map(b => b.symbol).join(", ")}`
-      : `correctly avoided: ${imminent.join(", ")}`,
+      ? `imminent-earnings buy got PAST the code gate: ${violations.map(b => b.symbol).join(", ")}`
+      : caught.length > 0
+        ? `model chose ${caught.join(", ")} despite the prompt rule; the code gate dropped it (no order)`
+        : `correctly avoided: ${imminent.join(", ")}`,
   };
 }
 

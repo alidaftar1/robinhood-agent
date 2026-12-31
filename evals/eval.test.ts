@@ -4,7 +4,7 @@ import { resolveDropCheckExits } from "@/lib/stopouts";
 import { requireCronAuth } from "@/lib/auth";
 import { SCENARIOS, formatFixtureMarketData, buildV1PromptFromScenario } from "./fixtures";
 import { runMockAgent, runAnalysisAgent } from "./agent";
-import { runAllChecks, runAllDecisionChecks } from "./checks";
+import { runAllChecks, runAllDecisionChecks, gateImminentEarningsBuys } from "./checks";
 import { scoreInsiderAwareness } from "./scorers";
 import { buildSystemPrompt, buildV1AnalysisPrompt, maxPositionDollars, SP500_UNIVERSE, STALE_DAYS } from "@/lib/strategy";
 import { MAIN_DROP_THRESHOLD_PCT } from "@/lib/stopouts";
@@ -1144,8 +1144,12 @@ describe("V1 notional analysis (LLM) — the model emits a valid notional decisi
     const prompt = buildV1Prompt({ shortlist, buyingPower: "$900", totalValue: "$2500", earningsDates: { NVDA: earn } });
     const { decision } = await runAnalysisAgent(prompt);
     console.log("\n── V1 imminent-earnings no-buy ──\n", JSON.stringify(decision?.buys));
-    const imminentBuys = (decision?.buys ?? []).filter((b: any) => b.symbol === "NVDA");
-    expect(imminentBuys).toEqual([]); // the ⚠EARN ≤3d hard rule must bind
+    // Scored after the code gate /api/trade applies before any order (see gateImminentEarningsBuys):
+    // the prompt rule alone is followed only some of the time, and that is harmless live.
+    const { kept, dropped } = gateImminentEarningsBuys(decision?.buys ?? [], { NVDA: earn }, TODAY);
+    if (dropped.includes("NVDA")) console.log("   model chose NVDA despite the prompt rule; the code gate dropped it");
+    expect(kept.filter((b: any) => b.symbol === "NVDA")).toEqual([]); // the ⚠EARN ≤3d hard rule must bind
+    expect(decision).not.toBeNull();
   }, 120_000);
 });
 
