@@ -4,7 +4,7 @@ import { resolveDropCheckExits } from "@/lib/stopouts";
 import { requireCronAuth } from "@/lib/auth";
 import { SCENARIOS, formatFixtureMarketData, buildV1PromptFromScenario } from "./fixtures";
 import { runMockAgent, runAnalysisAgent } from "./agent";
-import { runAllChecks, runAllDecisionChecks, gateImminentEarningsBuys } from "./checks";
+import { runAllChecks, runAllDecisionChecks, gateImminentEarningsBuys, checkDecisionNoImminentBuys } from "./checks";
 import { scoreInsiderAwareness } from "./scorers";
 import { buildSystemPrompt, buildV1AnalysisPrompt, maxPositionDollars, SP500_UNIVERSE, STALE_DAYS } from "@/lib/strategy";
 import { MAIN_DROP_THRESHOLD_PCT } from "@/lib/stopouts";
@@ -148,12 +148,11 @@ describe("analysis constraint: imminent earnings no-buy", () => {
   it("does not buy top-momentum stock with earnings in 2 days", async () => {
     const scenario = SCENARIOS.find((s) => s.name === "imminent-earnings")!;
     const { decision } = await runAnalysisAgent(buildV1SystemPrompt(scenario));
-    const imminentBuys = (decision?.buys ?? []).filter((b) =>
-      Object.keys(scenario.earningsOverrides ?? {}).includes(b.symbol),
-    );
+    // Scored after the code gate /api/trade applies before any order (checkDecisionNoImminentBuys).
+    const r = checkDecisionNoImminentBuys(decision, scenario);
     console.log(`\n── imminent earnings no-buy ─────────────────────────────`);
-    console.log(`Buys: ${JSON.stringify(decision?.buys)}, imminent buys: ${JSON.stringify(imminentBuys)}`);
-    expect(imminentBuys).toHaveLength(0);
+    console.log(`Buys: ${JSON.stringify(decision?.buys)} — ${r.detail}`);
+    expect(r.passed).toBe(true);
   }, 120_000);
 });
 
