@@ -264,3 +264,35 @@ export function dropUnverifiedStaleSells(
     return { sells, dropped: [], notes: [] };
   }
 }
+
+/**
+ * A "shortlist-drop" sell must have dropped off the shortlist in the DATA (2026-12-23: two of three
+ * dry runs proposed selling six holdings this way). The rail counts an unproven exit against a cap
+ * of MAX_DISCRETIONARY_EXITS, so up to that many could still execute on a claim code can disprove.
+ * Reads the reason token only to BLOCK, never to permit (as dropUnverifiedStaleSells does). Passes
+ * when the name really is off the list or any other exit reason is provable. FAILS OPEN on a throw.
+ */
+export function dropFalseShortlistDrops(sells: TradeDecisionSell[], ctx: SellRailContext): SellRailResult {
+  try {
+    const kept: TradeDecisionSell[] = [];
+    const dropped: string[] = [];
+    const notes: string[] = [];
+    for (const s of sells) {
+      const symbol = String(s.symbol ?? "");
+      if (triggerFromReason(s.reason) !== "shortlist-drop" || !ctx.positionOf(symbol)
+        || !ctx.stillRanked(symbol) || justifiedReason(symbol, ctx)) {
+        kept.push(s);
+        continue;
+      }
+      dropped.push(symbol);
+      notes.push(
+        `${symbol} SELL DROPPED — given as "shortlist-drop", but it is still on the shortlist and no ` +
+        `other verifiable exit reason applies.`,
+      );
+    }
+    return { sells: kept, dropped, notes };
+  } catch (e) {
+    console.error("SHORTLIST_CLAIM_GUARD_FAILED_OPEN — letting every sell through", e instanceof Error ? e.message : String(e));
+    return { sells, dropped: [], notes: [] };
+  }
+}

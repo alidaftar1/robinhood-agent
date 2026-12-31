@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { applySellRail, justifiedReason, MAX_DISCRETIONARY_EXITS, LOSS_DISCIPLINE_PCT, type SellRailContext } from "@/lib/sell-rail";
+import { applySellRail, dropFalseShortlistDrops, justifiedReason, MAX_DISCRETIONARY_EXITS, LOSS_DISCIPLINE_PCT, type SellRailContext } from "@/lib/sell-rail";
 
 // Measured 2026-09-29: with a count target pointed at the free-a-slot judgment, the production
 // model proposed selling the ENTIRE main book in 1 of 4 runs. Under T+1 the paired buys cannot
@@ -138,5 +138,28 @@ describe("the rail bounds restructuring, never risk", () => {
     // against a 6-name target — a legitimate consolidation there is larger than the off-window cap.
     expect(applySellRail(exits(11), ctx(), 5).dropped).toHaveLength(6);
     expect(applySellRail(exits(5), ctx(), 5).dropped).toHaveLength(0);
+  });
+});
+
+describe("a 'shortlist-drop' claim must be true (2026-12-23)", () => {
+  const ctx = {
+    positionOf: () => ({ avgCost: 100, price: 110, quantity: 1 }),
+    stillRanked: (s: string) => s !== "OFF",
+    hasBearishNews: (s: string) => s === "NEWS",
+    hasDowngrade: () => false,
+    daysToEarnings: () => null,
+    isStale: () => false,
+    isOverConcentrationCap: () => false,
+    reportedRecently: () => false,
+  };
+  const exit = (symbol: string, reason: string) => ({ symbol, exit: "all" as const, reason });
+
+  test("drops only the disprovable claim", () => {
+    const r = dropFalseShortlistDrops(
+      [exit("ON", "shortlist-drop"), exit("OFF", "shortlist-drop"), exit("NEWS", "shortlist-drop"), exit("OTHER", "discretionary")],
+      ctx,
+    );
+    expect(r.dropped).toEqual(["ON"]);
+    expect(r.sells.map((s) => s.symbol)).toEqual(["OFF", "NEWS", "OTHER"]);
   });
 });

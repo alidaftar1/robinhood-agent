@@ -474,6 +474,14 @@ export const KNOWN_ISSUES: KnownIssue[] = [
     check:
       "On a rebalance day, was any main-book buy DROPPED off-rails for a name the book already holds? If so, MEDIUM: the model tried to top up a plain ◆HELD name — check whether any holding showed ◆HELD·TOP-UP OK that it could have used. Also MEDIUM if settled cash above ~5% of the book survives a whole open window with no buy and no stated reason (no TOP-UP OK holding, no new slot, caps).",
   },
+  {
+    date: "2026-12-23",
+    title: "Sells labelled 'shortlist-drop' for names that may still be on the shortlist",
+    lesson:
+      "Two of three dry runs on 12-23 proposed full exits of six of seven holdings as 'shortlist-drop'; a third said they were all still ranked. Whether the production table listed them was not established. The sell rail would have allowed up to three such exits even when code could disprove the claim. Guard: dropFalseShortlistDrops.",
+    check:
+      "Is there a 'SELL DROPPED — given as \"shortlist-drop\"' note? MEDIUM if it repeats: the model is misreading the shortlist table. Also MEDIUM if several shortlist-drop sells executed on one day.",
+  },
 ];
 
 /** Renders the registry as a compact numbered block for the reviewer prompt. */
