@@ -267,6 +267,22 @@ function mkCustom(id: string, pick: (d: Parameters<StrategyVariant["pick"]>[0]) 
   const v: StrategyVariant = { ...LIVE_PROXY, id, description: id, config: { maxPositions: N, maxPerSector: 3 }, pick };
   return { v, cfg: { ...DEFAULT_BACKTEST, ...over }, exits: [] };
 }
+// ── TREND FILTER (ADDED 2026-12-31, owner: "if we can't find an edge, pause"): the live screen, but
+// hold NOTHING (all cash) while SPY closes below its 100-day average — the same signal the 8am email
+// reports. Checked only on rebalance days, as the engine rebalances. Cash earns 0 here, which
+// UNDERSTATES this variant (T-bills paid ~0-5% over the period).
+const spyDays = [...spy.keys()].sort();
+const spyAboveSma = new Map<string, boolean>();
+{
+  let sum = 0;
+  spyDays.forEach((d, i) => {
+    sum += spy.get(d)!;
+    if (i >= 100) sum -= spy.get(spyDays[i - 100])!;
+    if (i >= 99) spyAboveSma.set(d, spy.get(d)! >= sum / 100);
+  });
+}
+const trendPick = (d: Parameters<StrategyVariant["pick"]>[0]) =>
+  spyAboveSma.get(d.date) === false ? [] : limited(LIVE_PROXY.pick(d, LIVE_PROXY.config), liveLimit(d.date));
 /** k momentum names (the live screen) + the rest mean-reversion, no overlap, live sector limits. */
 function blendPick(kMom: number) {
   return (d: Parameters<StrategyVariant["pick"]>[0]) => {
@@ -350,6 +366,8 @@ const RUNS: Run[] = [
   mkCustom("mr-reb20-nostop", d => limited(mrRanked(d), liveLimit(d.date)), { rebalanceEveryDays: 20, stopLossPct: null }),
   mkCustom("blend4-3-reb5", blendPick(4), { rebalanceEveryDays: 5, sameDayStopKeep: REL10 }),
   mkCustom("blend4-3-reb20", blendPick(4), { rebalanceEveryDays: 20, sameDayStopKeep: REL10 }),
+  mkCustom("trend-reb5", trendPick, { rebalanceEveryDays: 5, sameDayStopKeep: REL10 }),
+  mkCustom("trend-reb20", trendPick, { rebalanceEveryDays: 20, sameDayStopKeep: REL10 }),
 ];
 
 // ── run ─────────────────────────────────────────────────────────────────────
@@ -374,6 +392,7 @@ const fwd = (date: string, sym: string, h: number) => {
 console.log(`\nMAIN-BOOK TAKE-PROFIT — ${N} names, live sector rule, rebalance ${DEFAULT_BACKTEST.rebalanceEveryDays}d, stop ${DEFAULT_BACKTEST.stopLossPct}% ${DEFAULT_BACKTEST.stopMode}, cost ${DEFAULT_BACKTEST.costBps}bps, quality ${QUALITY}, from ${TEST_FROM}\n`);
 console.log(`  ${"variant".padEnd(14)}${"CAGR".padStart(9)}${"Sharpe".padStart(8)}${"maxDD".padStart(9)}${"trades".padStart(8)}${"TPs".padStart(6)}${"→2012".padStart(9)}${"2013→".padStart(9)}${"DD→2012".padStart(9)}${"DD2013→".padStart(9)}`);
 const dailyOf = new Map<string, Map<string, number>>();
+let spyDaily: Map<string, number> | null = null;
 let spyLine = "";
 for (const run of RUNS.filter(r => !only || only.includes(r.v.id))) {
   console.error(`running ${run.v.id}`);
@@ -381,6 +400,7 @@ for (const run of RUNS.filter(r => !only || only.includes(r.v.id))) {
   const yrs = (Date.parse(r.to) - Date.parse(r.from)) / (365.25 * 86_400_000);
   const e = r.marks.map(m => m.equity), rs = dr(e);
   { const dm = new Map<string, number>(); for (let i = 1; i < r.marks.length; i++) dm.set(r.marks[i].date, r.marks[i].equity / r.marks[i - 1].equity - 1); dailyOf.set(run.v.id, dm); }
+  if (!spyDaily) { const sm = new Map<string, number>(); for (let i = 1; i < r.marks.length; i++) { const a = r.marks[i - 1].spy, b = r.marks[i].spy; if (a && b) sm.set(r.marks[i].date, b / a - 1); } spyDaily = sm; }
   const cagr = (Math.pow(e[e.length - 1] / e[0], 1 / yrs) - 1) * 100;
   const sharpe = sd(rs) > 0 ? mean(rs) / sd(rs) * Math.sqrt(252) : 0;
   const h1 = TEST_FROM < "2013-01-01" ? half(r.marks, TEST_FROM, "2012-12-31") : { st: NaN, sp: NaN, dd: NaN }, h2 = half(r.marks, "2013-01-01", "2026-12-31");
@@ -402,6 +422,20 @@ if (ref) {
     const cells: string[] = [];
     for (const [from, to] of [["0000", "9999"], ["0000", "2012-12-31"], ["2013-01-01", "9999"]] as const) {
       const d: number[] = []; for (const [k, x] of m) { const b = ref.get(k); if (b != null && k >= from && k <= to) d.push(x - b); }
+      const t = sd(d) > 0 ? mean(d) / (sd(d) / Math.sqrt(d.length)) : 0;
+      cells.push(`${pct(mean(d) * 252 * 100)} t=${t.toFixed(2)}`);
+    }
+    console.log(`  ${id.padEnd(14)} all ${cells[0].padEnd(18)} →2012 ${cells[1].padEnd(18)} 2013→ ${cells[2]}`);
+  }
+}
+// ADDED 2026-12-31: the same paired test against SPY itself — is a variant's lead over the index
+// distinguishable from noise? (The bar fixed beforehand did not require it; reported for honesty.)
+if (spyDaily) {
+  console.log(`\nPAIRED vs SPY — annualised mean daily return difference, t-stat`);
+  for (const [id, m] of dailyOf) {
+    const cells: string[] = [];
+    for (const [from, to] of [["0000", "9999"], ["0000", "2012-12-31"], ["2013-01-01", "9999"]] as const) {
+      const d: number[] = []; for (const [k, x] of m) { const b = spyDaily.get(k); if (b != null && k >= from && k <= to) d.push(x - b); }
       const t = sd(d) > 0 ? mean(d) / (sd(d) / Math.sqrt(d.length)) : 0;
       cells.push(`${pct(mean(d) * 252 * 100)} t=${t.toFixed(2)}`);
     }

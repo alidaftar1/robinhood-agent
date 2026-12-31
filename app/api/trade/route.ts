@@ -6,7 +6,7 @@ import * as Sentry from "@sentry/nextjs";
 import { createAnthropic } from "@/lib/anthropic";
 import { getValidAccessToken } from "@/lib/robinhood-auth";
 import { buildV1AnalysisPrompt, SP500_UNIVERSE, maxPositionDollars, isMainRebalanceDay, mainBuysOpen, type PortfolioContext, STALE_DAYS, staleReasonOf } from "@/lib/strategy";
-import { getMarketData, fetchCurrentPrice, fetchMomentum, buildV1Shortlist, formatV1Shortlist, enrichPriceMap, formatMarketContext, STOCK_SECTOR, industryOf } from "@/lib/market-data";
+import { getMarketData, fetchCurrentPrice, fetchMomentum, buildV1Shortlist, formatV1Shortlist, enrichPriceMap, formatMarketContext, STOCK_SECTOR, industryOf, fetchDailyBars } from "@/lib/market-data";
 import { getQualityScores, withBudget, QUALITY_CALL_BUDGET_MS } from "@/lib/quality";
 import { notAgentPlaced, saveRun, updateLatestRun, getLatestRun, getRuns, getPreviousDayRun, computeDailyReturn, buildInferredSells, findUnpriceableTrades, computeSleeveReturns, sleeveReturnsForStorage, mergeRunsByDate, type PositionSnapshot, type TradeSnapshot, MAX_RUNS } from "@/lib/run-store";
 import { sortOwnerBuys, confirmMisfits, ownerBuySectorNotes } from "@/lib/owner-buys";
@@ -22,6 +22,8 @@ import { recordSignalPicks, type SignalPick } from "@/lib/signal-ledger";
 import { recordExits, triggerFromReason, type ExitRecord } from "@/lib/exit-ledger";
 import { screenMeanReversionCandidates, recordMeanRevShadow } from "@/lib/mean-reversion";
 import { runConvictionShadow } from "@/lib/conviction-shadow";
+import { rulesBookDecision } from "@/lib/rules-book";
+import { spyTrend } from "@/lib/spy-trend";
 import { buildFeatureRows, recordFeatureCapture } from "@/lib/feature-capture";
 import { applySellRail, dropFalseShortlistDrops, dropUnmeasuredExits, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
 import { TARGET_MAIN_POSITIONS } from "@/lib/position-target";
@@ -117,6 +119,80 @@ export async function GET(request: Request) {
     if (isMarketHoliday(today)) {
       console.log("MARKET_HOLIDAY_SKIP", { date: today });
       return Response.json({ skipped: true, reason: "market holiday", date: today });
+    }
+
+    // ── RULES-BOOK PREVIEW (?rulesPreview=1) ──────────────────────────────────
+    // What the rules-only main book (lib/rules-book) WOULD trade right now, from the LIVE account.
+    // Read-only: Robinhood reads use rhReadServer (no order tools); this branch returns before any
+    // executor, saveRun or ledger write, and places nothing. Built for the owner's one dry run
+    // before the live switch (2026-12-31). `asRebalanceDay=1` previews a rebalance on any day.
+    if (url.searchParams.get("rulesPreview") === "1") {
+      const anthropic = createAnthropic("trade");
+      const accessToken = await getValidAccessToken();
+      const [marketData, previousRun, balance, positions, quality, spyBars] = await Promise.all([
+        getMarketData(), getLatestRun(),
+        fetchAgenticBalance(anthropic, accessToken), fetchAgenticPositions(anthropic, accessToken),
+        getQualityScores(), fetchDailyBars("SPY", "6mo"),
+      ]);
+      const trend = spyTrend(spyBars);
+      // Sleeve membership comes from the stored previous run. Unreadable → the main/sleeve split is
+      // unknown → holdings unknown (an empty sleeve would sell every sleeve position as main book).
+      const sleeve = previousRun ? new Set((previousRun.influencerPositions ?? []).map(p => p.symbol)) : null;
+      const priceMap = new Map<string, number>(marketData.stocks.map(s => [s.symbol, s.price]));
+      const mainHeld = positions && sleeve ? positions.filter(p => !sleeve.has(p.symbol)) : null;
+      const heldSet = new Set((mainHeld ?? []).map(p => p.symbol));
+      const qualityUnknown = new Set(quality?.withheld ?? []);
+      const eligible = quality ? new Set(Object.entries(quality.scores).filter(([, v]) => v.eligible).map(([s]) => s)) : null;
+      // The SAME shortlist path the live run uses (earnings-skip backfill included), so the preview's
+      // top N is the one the rules book would actually trade.
+      const buy = eligible
+        ? (await shortlistAroundEarnings(
+            (skip) => buildV1Shortlist(marketData.stocks, eligible, { held: heldSet, qualityUnknown, skipForBuy: skip }),
+            (syms) => fetchEarningsForSymbols(syms),
+            heldSet, today,
+            Object.fromEntries(marketData.stocks.filter(s => s.earningsDate).map(s => [s.symbol, s.earningsDate as string])),
+            undefined,
+            (syms) => fetchEarningsBeatHistory(syms),
+          )).buy
+        : [];
+      // A quantity that does not parse stays NaN, and the rules book withholds on it (coercing to 0
+      // would drop the holding and buy the name again on top of it).
+      const held = mainHeld ? mainHeld.map(p => ({ symbol: p.symbol, quantity: parseFloat(p.quantity), price: priceMap.get(p.symbol) ?? null })) : null;
+      const momOf = new Map(marketData.stocks.map(s => [s.symbol, s.mom12_1]));
+      const unmeasured = new Set([...heldSet].filter(sym => !momOf.has(sym) || typeof momOf.get(sym) !== "number" || qualityUnknown.has(sym)));
+      const heldMkt = (held ?? []).reduce((s, h) => s + (h.price != null ? h.quantity * h.price : NaN), 0);
+      const spendable = balance?.spendable ?? 0;
+      const bookValue = held && balance && Number.isFinite(heldMkt) ? heldMkt + spendable : null;
+      const decision = rulesBookDecision({
+        ranked: buy.map(s => s.symbol),
+        held,
+        unmeasured,
+        trendAbove: trend ? trend.above : null,
+        bookValue,
+        spendable,
+        isRebalanceDay: url.searchParams.get("asRebalanceDay") === "1" || isRebalanceDay,
+      });
+      // Every buy is capped in CODE (CLAUDE.md): the same per-position cap the live path applies.
+      if (decision.buys.length && bookValue != null) {
+        const heldValueOf = (sym: string) => { const x = (held ?? []).find(h => h.symbol === sym); return x && x.price != null ? x.quantity * x.price : 0; };
+        const capped = applyPerPositionCap(decision.buys, maxPositionDollars(`$${bookValue.toFixed(2)}`), heldValueOf);
+        decision.buys = capped.buys;
+        decision.notes.push(...capped.notes);
+      }
+      return Response.json({
+        rulesPreview: true,
+        placesNoOrders: true,
+        date: today,
+        spyTrend: trend ? { above: trend.above, close: trend.close, avg100: +trend.ma.toFixed(2), pctFromAvg: +trend.pct.toFixed(2), asOf: trend.date } : null,
+        inputs: {
+          qualityAvailable: !!quality,
+          shortlistTop: buy.slice(0, 10).map(s => s.symbol),
+          mainHoldings: (held ?? []).map(h => ({ symbol: h.symbol, quantity: h.quantity, price: h.price, value: h.price != null ? +(h.quantity * h.price).toFixed(2) : null })),
+          sleeveExcluded: sleeve ? [...sleeve] : "UNKNOWN (previous run unreadable)", unmeasuredHeld: [...unmeasured],
+          spendable, livePositionsRead: positions != null, liveBalanceRead: balance != null,
+        },
+        decision,
+      });
     }
 
     // ── DRY RUN ───────────────────────────────────────────────────────────────

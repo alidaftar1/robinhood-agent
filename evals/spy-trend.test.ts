@@ -58,11 +58,23 @@ describe("SPY trend warning (owner email, not a trading input)", () => {
     expect(spyTrendReport(below, first, "2026-12-04").line).not.toContain("since");
   });
 
-  test("the email shows it and the trade route does not read it", async () => {
+  test("the email shows it; the trade route reads the trend ONLY for the rules book (2026-12-31)", async () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const root = join(import.meta.dir, "..");
     expect(readFileSync(join(root, "app/api/autopilot/route.ts"), "utf8")).toContain("${escapeHtml(spyLine)}");
-    expect(readFileSync(join(root, "app/api/trade/route.ts"), "utf8")).not.toContain("spy-trend");
+    // The owner approved the trend filter as a TRADING input for the rules-only book. Every use in
+    // the trade route must sit inside the rules-book path, never in the model's decision path.
+    const src = readFileSync(join(root, "app/api/trade/route.ts"), "utf8");
+    const uses = [...src.matchAll(/spyTrend\(/g)].map(m => m.index!);
+    const start = src.indexOf('url.searchParams.get("rulesPreview") === "1"');
+    const end = src.indexOf("// ── DRY RUN ──", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const i of uses) expect(i > start && i < end).toBe(true);
+    // Only the measurement is imported — none of the email/state machinery.
+    for (const id of ["spyTrendLine", "spyTrendReport", "SPY_TREND_DAYS", "SpyTrendState"]) expect(src).not.toContain(id);
+    expect(src).toContain('import { spyTrend } from "@/lib/spy-trend";');
   });
 });

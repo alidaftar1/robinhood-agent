@@ -1,4 +1,7 @@
-// SPY TREND WARNING for the 8am email — information for the owner, NOT a trading input.
+// SPY TREND — the 8am email warning, AND (since 2026-12-31) the trend filter of the rules-only main
+// book (lib/rules-book: all cash while SPY is below its 100-day average), which the owner approved
+// after it passed the pre-set backtest bar. The email half below is information only; spyTrend() is
+// the shared measurement.
 //
 // The trade model already sees a RISK-OFF line in its prompt (lib/market-data formatMarketContext),
 // but nothing told the OWNER. This says, the same day, when SPY closes below its 100-day average,
