@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { sectorBudgetFraction, sectorSoftTrimPct } from "@/lib/sector-cap";
 import { requireCronAuth } from "@/lib/auth";
 import { requireCronEtWindow } from "@/lib/cron-clock";
@@ -20,6 +21,7 @@ import { getRecentStopouts, getRecentSells, recordSell, INFLUENCER_DROP_THRESHOL
 import { recordSignalPicks, type SignalPick } from "@/lib/signal-ledger";
 import { recordExits, triggerFromReason, type ExitRecord } from "@/lib/exit-ledger";
 import { screenMeanReversionCandidates, recordMeanRevShadow } from "@/lib/mean-reversion";
+import { runConvictionShadow } from "@/lib/conviction-shadow";
 import { buildFeatureRows, recordFeatureCapture } from "@/lib/feature-capture";
 import { applySellRail, dropFalseShortlistDrops, dropUnmeasuredExits, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
 import { TARGET_MAIN_POSITIONS } from "@/lib/position-target";
@@ -2449,6 +2451,26 @@ Include only BUY orders placed today that are filled or pending (not cancelled/r
       }
     } catch (e) {
       console.warn("MEANREV_SHADOW_SKIP", e);
+    }
+
+    // CLAUDE CONVICTION PICKS — paper sleeve, zero capital (lib/conviction-shadow). Once per week,
+    // on the first run of a buy window; idempotent per ISO week. Has no tools and no Robinhood
+    // token, and nothing reads its output back into a decision. Scheduled with after(): it runs once
+    // the response is sent, so its model call (up to ~60s) can never delay orders or the stored
+    // return. after() still counts against maxDuration, so on a run already near its limit the pick
+    // may be cut off — that loses only this attempt (the per-week "pending" key expires within
+    // minutes, so the next run retries), never the trade run's own records.
+    if (buysOpen) {
+      const csContext = formatMarketContext(marketData.sectors, marketData.spyContext?.regime ?? null);
+      const csHeadlines = marketData.headlines;
+      after(async () => {
+        try {
+          const cs = await runConvictionShadow(createAnthropic("conviction-shadow"), today, csContext, csHeadlines);
+          console.log("CONVICTION_SHADOW", cs);
+        } catch (e) {
+          console.warn("CONVICTION_SHADOW_SKIP", e instanceof Error ? e.message : String(e));
+        }
+      });
     }
 
     // FEATURE CAPTURE (Phase 0, docs/experiment-nori-tail-risk.md). Writes down the per-name

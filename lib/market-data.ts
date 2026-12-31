@@ -857,7 +857,7 @@ export function addDays(date: string, days: number): string {
  * Daily bars. 1mo is enough to baseline anything published inside the signal lookback; a longer
  * range is needed to resolve a 30-day horizon close for a pick first seen months ago.
  */
-export async function fetchDailyBars(symbol: string, range: "1mo" | "6mo" = "1mo"): Promise<DatedBars | null> {
+export async function fetchDailyBars(symbol: string, range: "1mo" | "6mo" | "2y" = "1mo"): Promise<DatedBars | null> {
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${upstreamSymbol(symbol)}?range=${range}&interval=1d`;
     const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(5000) });

@@ -8,6 +8,7 @@ import { getRuns, hasAutopilotSentToday, markAutopilotSent, storeAutopilotConcer
 import { V1_TRACK_START } from "@/lib/risk-metrics";
 import { getUsage, usageDatesSince, type UsageRow } from "@/lib/llm-usage";
 import { spyTrendLine } from "@/lib/spy-trend";
+import { getConvictionShadowOrNull, getLastConvictionSkip, scoreConvictionWeeks, CONVICTION_HOLD_DAYS } from "@/lib/conviction-shadow";
 import { isMarketHoliday } from "@/lib/holidays";
 import { reviewRun, type ReviewConcern } from "@/lib/autopilot-review";
 import { reconcileDashboard, type ReconcileFinding } from "@/lib/dashboard-reconcile";
@@ -644,6 +645,36 @@ export async function GET(request: Request) {
   // Signal-attribution ledger: which entry signals (★INS, ⚡NEWS, ↓FIRM, earnings record, …) have
   // predicted, from our own buys. Best-effort; empty until buys accumulate.
   let signalStats: SignalStat[] = [];
+  // Claude conviction picks — PAPER sleeve (lib/conviction-shadow). Information only: never an
+  // issue, never a trading input. Capped at 15s (scoring fetches one quote per distinct pick).
+  let paperLine = "";
+  let paperTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    paperLine = await Promise.race([
+      (async () => {
+        const weeks = await getConvictionShadowOrNull();
+        if (weeks === null) return "Claude paper picks: the record could not be read today.";
+        const skip = await getLastConvictionSkip();
+        const skipNote = skip ? ` Last attempt (${skip.date}) stored nothing: ${skip.why}.` : "";
+        if (weeks.length === 0) return `Claude paper picks (no money): no picks recorded yet.${skipNote}`;
+        const latest = weeks[weeks.length - 1];
+        // Each pick is held on paper for CONVICTION_HOLD_DAYS sessions from its stored entry close,
+        // then frozen; SPY is measured between the same two closes (lib/conviction-shadow).
+        const score = await scoreConvictionWeeks(weeks);
+        const total = weeks.reduce((n, w) => n + w.picks.length, 0);
+        const pct = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}%`;
+        const vs = (x: number) => `${Math.abs(x).toFixed(1)} pts ${x >= 0 ? "ahead of" : "behind"} SPY`;
+        const closedPart = score.closed
+          ? `${score.closed.n} finished their ${CONVICTION_HOLD_DAYS}-day hold: avg ${pct(score.closed.avgReturnPct)} vs SPY ${pct(score.closed.avgSpyPct)} (${vs(score.closed.avgExcessPct)}), beat SPY on ${score.closed.beatSpyPct.toFixed(0)}%`
+          : `none has finished its ${CONVICTION_HOLD_DAYS}-day hold yet`;
+        const runningPart = score.running ? `; ${score.running.n} still running, ${vs(score.running.avgExcessPct)} so far` : "";
+        const unscoredPart = score.unscored ? `; ${score.unscored} could not be priced today` : "";
+        return `Claude paper picks (no money): ${total} picks over ${weeks.length} week${weeks.length === 1 ? "" : "s"} since ${weeks[0].date}; ${closedPart}${runningPart}${unscoredPart}. Latest (${latest.date}): ${latest.picks.map(p => p.symbol).join(", ") || "none scored"}.${skipNote}`;
+      })(),
+      new Promise<string>((_, rej) => { paperTimer = setTimeout(() => rej(new Error("timeout")), 15000); }),
+    ]);
+  } catch { paperLine = "Claude paper picks: scoring unavailable today."; }
+  finally { clearTimeout(paperTimer); }
   // SPY vs its 100-day average, for the OWNER (lib/spy-trend). Information only: never an issue,
   // never a trading input. "" when SPY is above and nothing changed. Capped at 8s — its Redis calls
   // have no timeout of their own, and this line must never cost the whole report.
@@ -931,6 +962,7 @@ export async function GET(request: Request) {
 
   ${usageLine ? `<p style="margin:0 0 16px;font-size:12px;color:#6b7280">💲 ${escapeHtml(usageLine)}</p>` : ""}
   ${earnedLine ? `<p style="margin:0 0 16px;font-size:12px;color:#6b7280">📺 ${escapeHtml(earnedLine)}</p>` : ""}
+  ${paperLine ? `<p style="margin:0 0 16px;font-size:12px;color:#6b7280">🧪 ${escapeHtml(paperLine)}</p>` : ""}
 
   ${signalBuysLogged > 0
     ? `<div style="background:#f0fdf4;border-left:4px solid #10b981;padding:12px 16px;margin-bottom:16px;border-radius:4px">
