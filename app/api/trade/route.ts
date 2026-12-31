@@ -21,7 +21,7 @@ import { recordSignalPicks, type SignalPick } from "@/lib/signal-ledger";
 import { recordExits, triggerFromReason, type ExitRecord } from "@/lib/exit-ledger";
 import { screenMeanReversionCandidates, recordMeanRevShadow } from "@/lib/mean-reversion";
 import { buildFeatureRows, recordFeatureCapture } from "@/lib/feature-capture";
-import { applySellRail, dropFalseShortlistDrops, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
+import { applySellRail, dropFalseShortlistDrops, dropUnmeasuredExits, applyNoRotationBelowTarget, dropUnverifiedStaleSells, justifiedReason, MAX_DISCRETIONARY_EXITS } from "@/lib/sell-rail";
 import { TARGET_MAIN_POSITIONS } from "@/lib/position-target";
 import { screenGivebackStops, recordGivebackShadow } from "@/lib/giveback-shadow";
 import { fetchNewsSignals } from "@/lib/news";
@@ -1405,6 +1405,21 @@ export async function GET(request: Request) {
         await sendAlert(
           `⚠️ Sell blocked: ${falseDrop.dropped.join(", ")} still on the shortlist — ${today}`,
           falseDrop.notes.join("\n"),
+        ).catch(() => {});
+      }
+      // A held index name with no momentum reading is absent from the shortlist by DATA GAP. Runs
+      // before the rail, which would otherwise accept that absence as a proven, uncapped exit.
+      const measured = new Set(marketData.stocks.filter(st => typeof st.mom12_1 === "number").map(st => st.symbol));
+      const gap = dropUnmeasuredExits(
+        decision.sells.filter(x => !isSleeveOwned(x)), railCtx, (sym) => sp500Set.has(sym) && !measured.has(sym));
+      if (gap.dropped.length > 0) {
+        const gapDropped = new Set(gap.dropped);
+        decision.sells = decision.sells.filter(x => isSleeveOwned(x) || !gapDropped.has(x.symbol) || gap.sells.includes(x));
+        buySizingAdjustments.push(...gap.notes);
+        console.error("SELL_UNMEASURED_DROPPED", { dropped: gap.dropped });
+        await sendAlert(
+          `⚠️ Sell blocked: no market data for ${gap.dropped.join(", ")} — ${today}`,
+          gap.notes.join("\n"),
         ).catch(() => {});
       }
       // Ownership, not the model's tag. The tag is model-emitted and never validated, so an
